@@ -257,6 +257,9 @@ private enum L {
         "action.answer": ["zh": "✎ 回答…", "en": "✎ Answer…"],
         "action.cancel": ["zh": "取消", "en": "Cancel"],
         "action.cancelCross": ["zh": "✕ 取消", "en": "✕ Cancel"],
+        "action.close": ["zh": "‹ 关闭", "en": "‹ Close"],
+        "approval.actInApp": ["zh": "回 %@ 里处理", "en": "handle in %@"],
+        "approval.readOnly": ["zh": "只读来源 · 这条批准只能在 %@ 里处理", "en": "read-only source · decide this approval in %@"],
         "action.freeAnswer": ["zh": "✎ 自由回答…", "en": "✎ Free answer…"],
         "action.gotIt": ["zh": "知道了", "en": "Got it"],
         "action.openSession": ["zh": "→ 打开会话", "en": "→ Open session"],
@@ -717,6 +720,9 @@ private struct RadarItem: Decodable {
     var answerChannel: String?
     /// 外部 agent 的显示名（用于「回 Codex 里答」这类提示）。
     var agentLabel: String?
+    /// 批准动作的路由：host=胶囊就地批准（桥审批，有 id+token）；jump=只读来源，
+    /// 只能回原 App 处理（WorkBuddy 的审计日志没有可回执的审批对象）。
+    var decideChannel: String?
     /// 详情页的阶段/起止时间（R-16：以前声明了却从不解码）。
     var stages: [RadarStage]?
     var startedAt: Double?
@@ -2069,6 +2075,12 @@ private final class PanelContentView: PassthroughView {
     /// false 时底部不给「回答」——给了也只会把输入丢掉（真机 bug：DSH 不响应、
     /// 「服务端未确认，已本地关闭」），改成「回 X 里答」直接跳过去。
     var answersInlineAllowed = true
+    /// 只读审批的按钮文案要带来源名（回 WorkBuddy 里处理）。
+    var agentLabelOrFallback = "原工具"
+    /// 这条审批来自只读来源（WorkBuddy / DuMate 等）：胶囊没有回执通道，只画「回原 App 处理」。
+    var decideReadOnly = false {
+        didSet { if oldValue != decideReadOnly { needsDisplay = true } }
+    }
     /// 不能就地作答时底部按钮的文案（`回 Claude Code 里答`）。
     var answerJumpLabel = ""
     /// 无选项提问时用来回执的 question id（取第一个问题的 id）。
@@ -3129,6 +3141,18 @@ private final class PanelContentView: PassthroughView {
             }
             return
         }
+        // 只读来源（WorkBuddy 的审计日志、DuMate 的运行态等）：服务端没有这条审批的回执对象，
+        // 画「批准/拒绝」只会让用户点了以后收到「没拿到回执通道」。改为唯一动作：回原 App 处理。
+        if decideReadOnly {
+            drawFooterButton(text: L.s("action.close"), align: .left, action: .backToList,
+                             color: NSColor.white.withAlphaComponent(0.96),
+                             background: NSColor(calibratedWhite: 1.0, alpha: 0.14))
+            let label = agentLabelOrFallback
+            drawFooterButton(text: L.f("approval.actInApp", label), align: .right, action: .jumpSession,
+                             color: NSColor.white.withAlphaComponent(0.98),
+                             background: NSColor.systemBlue.withAlphaComponent(0.72))
+            return
+        }
         // U-21/U-53：原地完成 + 1.5s 内变「已批准 / 已拒绝」，并且审批不可撤销要说清。
         if let notice = decisionNotice {
             let para = NSMutableParagraphStyle()
@@ -4076,6 +4100,8 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
     /// 当前审批/提问视图对应的原始条目（外部 agent 的「回 X 里答」要用它开 App）。
     private var pendingItem: RadarItem?
     private var pendingAgentLabel: String?
+    /// 批准动作路由：host=就地批准；jump=只读来源，只能回原 App（缺省按 host，兼容旧服务端）。
+    private var pendingDecideChannel: String?
     private var pendingAnswerRequest: String?
     private var pendingAnswerToken: String?
     private var pendingAnswerQuestionId: String?
@@ -6951,6 +6977,13 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         pendingItem = item
         pendingAnswerChannel = item.answerChannel
         pendingAgentLabel = item.agentLabel
+        // 只读来源没有审批回执通道：默认 host 兼容旧服务端（它们本来就只有桥审批）。
+        // 判定顺序：服务端说 jump → 只读；服务端没说但这条根本没有 approvalId（旧版本服务端、
+        // 或 adapter 的只读行）→ 同样按只读处理，不能画一个点了必然失败的「批准」。
+        let noApprovalId = (item.approvalId ?? "").isEmpty
+        pendingDecideChannel = item.decideChannel ?? (noApprovalId ? "jump" : "host")
+        panelContent?.decideReadOnly = (pendingDecideChannel == "jump")
+        panelContent?.agentLabelOrFallback = item.agentLabel ?? "原工具"
         // 缺省按 jump 处理：宁可说「回原工具里答」，也不要把输入发到一个必然失败的口子。
         let inline = (item.answerChannel ?? (item.answerRequest == nil ? "jump" : "inline")) == "inline"
         panelContent?.answersInlineAllowed = inline
@@ -7322,9 +7355,31 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     private func decideApproval(approve: Bool, answers: [String: String]? = nil) {
+        // 只读来源（WorkBuddy 审计日志 / DuMate 运行态）：服务端没有回执对象，别发请求，
+        // 直接把用户送到能处理的地方（真机 bug：点批准弹「没拿到回执通道」）。
+        if pendingDecideChannel == "jump" {
+            log("approval decide -> read-only source, jump instead agent=\(pendingAgentLabel ?? "-")")
+            if let item = pendingItem {
+                closeDetail()
+                activateExternalRow(item)
+            } else {
+                _ = showBanner(title: L.s("alert.onlyInDsh"),
+                               body: L.f("approval.readOnly", pendingAgentLabel ?? "原工具"),
+                               onClick: nil)
+            }
+            return
+        }
         // 空 id 以前会真的发出 approval-decide?id=，服务端只能回 missing id。
         guard let approvalId = pendingApprovalId, !approvalId.isEmpty else {
             log("approval decide blocked: empty approval id")
+            // 没有审批 id 却画了「批准」：这条根本不在桥的审批队列里（adapter 的只读行，
+            // 例如 WorkBuddy 的审计日志）。旧逻辑弹「没拿到回执通道」，用户不知道下一步；
+            // 改为直接把人送到能处理的原 App。
+            if let item = pendingItem, (item.agent ?? "dsh") != "dsh" {
+                closeDetail()
+                activateExternalRow(item)
+                return
+            }
             _ = showBanner(title: L.s("alert.onlyInDsh"), body: L.s("alert.noChannel"), onClick: nil)
             return
         }

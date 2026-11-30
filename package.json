@@ -1,6 +1,6 @@
 {
   "name": "@pawsey0319/dsh-agent-suite",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "description": "One install for the DSH agent suite: desktop radar HUD, external agent bridge, L1 judge and office artifact scanner.",
   "type": "module",
   "license": "MIT",
@@ -41,7 +41,8 @@
     "members.json",
     "README.md",
     "lib/",
-    "packages/radar-hud/"
+    "packages/radar-hud/",
+    "packages/radar-core/"
   ],
   "dsh": {
     "manifestVersion": 1,

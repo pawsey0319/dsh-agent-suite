@@ -2,6 +2,14 @@
 
 整合包 `@pawsey0319/dsh-agent-suite`。逐条对应可验证的行为与证据位置，不写「优化体验」这类无法核对的话。
 
+## 0.9.20 — 2026-11-30
+
+- 修：**WorkBuddy 待批准点「批准」提示「胶囊没拿到回执通道」**（用户现场）。WorkBuddy 的审批来自审计日志（`~/.workbuddy/audit-log/*.jsonl`），没有可回执的审批对象（无 `approvalId`）；旧逻辑在空 id 分支一律弹这条错误。现在服务端在条目上投影 `decideChannel`（`host` 有 id+token 可代答 / `jump` 只能回原 App），HUD 对 `jump` 画成只读面板（「‹ 关闭」+「回 <Agent> 里处理」），点击直接打开那家 App，不再假装能提交。
+- 改：**单核心合入**（评审 B-1）。`plugins/dsh-task-radar/index.js` 不再自带一份归一化/投影副本，改为 `import` `packages/radar-core/src/index.js`：`createRadarCore({log, processAlive})` 作契约权威、`normalizeAdapterEvent` 转发 core、`adapterItem` 只留一层 shim 补 `answerChannel/decideChannel/agentLabel`。插件**保留自有 store**（core 只做纯函数权威），避免两套 store 混用导致事件进 core 而 feed 读不到。
+- 改：`scripts/sync-suite-bundle.sh` 现在会一并拷贝 `packages/radar-core/` 并对它跑 `node --check`；发布包多一个 `packages/radar-core` 成员。
+- 组件版本：`dsh-task-radar` **0.7.7**、`radar-core` **1.0.0**、`radar-hud` 重建（`6ea8e7d7ca45`）。
+- 验证：`docs/verify/t43-repro/t43-checks.mjs` **94/94**（新增 ANS-6/7/8 覆盖 `decideChannel` 与只读分支）；`packages/radar-core/test` 23/23；`packages/agent-radar` 66/66；规格引用门禁 `docs/specs` 190/0（存在 114 / 模板 7 / 待创建 69 / 不存在 0）。
+
 ## 0.9.19 — 2026-11-27
 
 - 修：**待批准/等回答点「回答」后提示「服务端未确认，已本地关闭」**（用户现场）。根因是 HUD 的自由回答入口不问渠道，最后一律走 `decideApproval()`；外部 agent 行没有 approval id，请求到服务端就是 `missing id`。现在按服务端下发的 `answerChannel` 路由：`inline` 才就地作答，`jump` 直接换成「回 <Agent> 里答」按钮并打开那家的 App（同时复制问题 ref）。

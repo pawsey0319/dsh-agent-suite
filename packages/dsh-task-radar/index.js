@@ -29,34 +29,37 @@ import { chmodSync, appendFileSync, closeSync, copyFileSync, existsSync, mkdirSy
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
-/** 按「码点」截断，绝不在代理对中间砍断（emoji 安全）。
- *  数组原样按元素切；其它值转字符串后按 Array.from 切。
- *  审计项 E-02/F-03：`str.slice(0,N)` 可能产生孤立代理 → JSON/UTF-8 往返出现 U+FFFD。 */
-function uslice(value, count) {
-  if (Array.isArray(value)) return value.slice(0, count)
-  const text = value === null || value === undefined ? '' : String(value)
-  const chars = Array.from(text)
-  return chars.length > count ? chars.slice(0, count).join('') : text
-}
+/**
+ * 唯一核心（R18「双分发、单核心」，spec §1.1/§1.2）。
+ *
+ * 事件模型、契约校验、归一化、解析器全部来自 packages/radar-core —— 插件与
+ * agent-radar 守护进程共用同一份实现，这里不再保留第二份拷贝。
+ *
+ * 为什么相对 import 现在成立：`scripts/sync-suite-bundle.sh` 会把 packages/radar-core/
+ * 一并拷进 release/agent-suite/packages/radar-core/，所以三个落点（仓库、DSH 产物、
+ * agent-radar 产物，spec §1.5）的相对深度都是 `../../packages/radar-core/src/index.js`。
+ */
+import {
+  ADAPTER_CANON_KINDS,
+  CLAUDE_EVENT_KIND,
+  EVENT_MODEL_VERSION,
+  adapterItem as coreAdapterItem,
+  createRadarCore,
+  eventFingerprint,
+  eventTimeMs,
+  humanText,
+  parseHookPayload,
+  redactSecrets,
+  uslice,
+  workbuddyPreview,
+  workbuddyVerdict,
+  writeJsonAtomic,
+} from '../../packages/radar-core/src/index.js'
 
+export { EVENT_MODEL_VERSION }
 
 export const name = 'dsh-task-radar'
 export const inject = ['webServer']
-
-/**
- * 事件模型版本（R18 / A07「两宿主同一事件模型」）。
- *
- * 值必须与 packages/radar-core/src/version.js 的 EVENT_MODEL_VERSION 完全一致
- * （spec §2.1：两个宿主的 GET /x-radar/health 都必须返回 "eventModel":"1.0.0"）。
- *
- * 为什么用本地常量而不是 `import ... from '../../packages/radar-core/src/version.js'`：
- * 本插件的 release 副本是 release/agent-suite/{lib/radar,packages/dsh-task-radar}/index.js，
- * 而 release/agent-suite/packages/ 下**没有** radar-core 目录（core 由 agent-radar 独立分发）。
- * 相对 import 在仓内能跑、在 release 副本里会 ERR_MODULE_NOT_FOUND 直接炸掉整个宿主。
- * 所以这里固定字面量 + 注明来源，同步口径由 spec §2.1 保证；两边取值不一致时
- * R18-A07（两条 curl 的 .eventModel 都是 1.0.0）会立刻失败。
- */
-export const EVENT_MODEL_VERSION = '1.0.0'
 
 const LOG_DIR = '/tmp/dsh-task-radar'
 // DSH_AGENT_BRIDGE_DIR 只给测试/自检用：默认仍是 ~/.dsh/agent-bridge。
@@ -227,22 +230,6 @@ function saveSeen(seen) {
   mkdirSync(STATE_DIR, { recursive: true })
   writeJsonAtomic(seenFile(), seen)
   writeSeenMeta(STATE_DIR, Date.now())
-}
-
-/**
- * 原子写 JSON（t22 / S-08）：先写同目录临时文件再 rename。
- * 直接用 writeFileSync 覆盖时，进程在写到一半被杀会把账本截断成 `{}`（未读/隐藏全部重置）。
- */
-function writeJsonAtomic(file, value) {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}`
-  writeFileSync(tmp, JSON.stringify(value))
-  try {
-    renameSync(tmp, file)
-  } catch (error) {
-    try { unlinkSync(tmp) } catch {}
-    throw error
-  }
 }
 
 /** 内容没变就不写盘（t22 / S-08）：2s 轮询每轮重写 8–16KB 账本没有意义。 */
@@ -629,6 +616,21 @@ function processAlive(pid) {
     return error?.code === 'EPERM'
   }
 }
+
+/**
+ * 唯一核心实例（R18 双分发单核心，spec §1.1/§1.2）：只承担「契约权威」——
+ * 归一化（含拒收记账）、单条事件 → feed item 投影、以及文本/解析等纯函数。
+ *
+ * 事件仓库仍由本插件自己的 adapterStore 持有：core 有它自己的 store，两套不能混用，
+ * 否则事件进了 core 的 store、插件的 feed 读不到。
+ */
+const core = createRadarCore({
+  log: (line) => log(line),
+  processAlive: (pid) => processAlive(pid),
+})
+
+/** 归一化一律走 core；宿主不再自带第二份实现。 */
+const normalizeAdapterEvent = (...args) => core.normalizeAdapterEvent(...args)
 
 function staleRunStatus(run, now) {
   if (run.status !== 'running' && run.status !== 'starting' && run.status !== 'queued') return null
@@ -1555,50 +1557,9 @@ const ADAPTER_STALE_MS = 90 * 1000
 /** 熔断（t39 P1）：连续 3 次失败后 60s 内不再探测，避免每 2s 打一次挂掉的家。 */
 const ADAPTER_BREAKER_THRESHOLD = 3
 const ADAPTER_BREAKER_COOLDOWN_MS = 60 * 1000
-// ── 事件词表（t39 / P0-2）────────────────────────────────────────────────
-// 规格 §1.2：提醒态只有四类 needs-input | needs-approval | done | failed，另外允许
-// running 作为**非提醒态**（只表达「在跑」，不进红/黄呼吸、不算未读）。
-// 旧词 question / approval 仍被接受，但会映射到新词并**记一条弃用日志**（不再静默拒绝）。
-const ADAPTER_CANON_KINDS = new Set(['needs-input', 'needs-approval', 'done', 'failed', 'running'])
-const ADAPTER_LEGACY_KINDS = new Map([['question', 'needs-input'], ['approval', 'needs-approval']])
-/** 已见过哪些家还在用旧词：只记一次日志，避免每 2s 刷屏。 */
-const adapterLegacySeen = new Set()
-/** 被规范化层拒掉的事件：reason -> 次数（排障能看出「为什么没进来」，累计值）。 */
-const adapterRejectReasons = new Map()
-/** 本轮 feed 拒掉的条数（counts.rejected 用它，避免拿累计值冒充「这一轮有几条被拒」）。 */
-let adapterPassRejects = 0
 /** id -> 最近一轮观察结果（t39 F7：`feed.adapters` 与 `GET /adapters` 必须是**同一套投影**，
  *  否则两处 note/完整性能各说各话——比如 hooks 已装、/adapters 还写「未安装」）。 */
 const adapterLastStatus = new Map()
-/** 遇到过未知 kind 的原始值：只记前 10 种，避免脏数据把日志灌满。 */
-const adapterUnknownKinds = new Set()
-
-/** 出站脱敏（t39 / P0-5）：凭据形状一律遮蔽。宁可少显示，也不把 token 印在屏幕上。 */
-const ADAPTER_REDACT_RULES = [
-  [/sk-[A-Za-z0-9_-]{8,}/g, '<redacted>'],
-  [/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer <redacted>'],
-  [/gh[pousr]_[A-Za-z0-9]{8,}/g, '<redacted>'],
-  [/xox[baprs]-[A-Za-z0-9-]{8,}/g, '<redacted>'],
-  // 长 base64/hex 串（>=32）：常见于把整个 token/证书塞进 title 的日志
-  [/\b[A-Za-z0-9+/]{32,}={0,2}\b/g, '<redacted>'],
-  [/\b[a-f0-9]{40,}\b/gi, '<redacted>'],
-]
-
-function redactSecrets(text) {
-  if (typeof text !== 'string' || text === '') return text
-  let out = text
-  for (const [pattern, replacement] of ADAPTER_REDACT_RULES) out = out.replace(pattern, replacement)
-  return out
-}
-
-/** 契约校验失败时统一记账（t39 / P0-4）：reason 进计数，日志只留一条短行。 */
-function noteAdapterReject(descriptor, reason, raw) {
-  const key = reason
-  adapterRejectReasons.set(key, (adapterRejectReasons.get(key) ?? 0) + 1)
-  adapterPassRejects += 1
-  const agent = descriptor === null || descriptor === undefined ? '-' : descriptor.id
-  log(`adapter event rejected agent=${agent} reason=${reason} raw=${uslice(String(raw === undefined ? '' : JSON.stringify(raw) ?? ''), 80)}`)
-}
 /** id -> descriptor（注册顺序即数据源条的展示顺序基准，实际顺序由 adapterOrder 固定） */
 const adapterRegistry = new Map()
 /** id -> Map(dedupeKey -> event)：同一条事件被重复上报时只留一份（spec §1.4-b） */
@@ -1828,103 +1789,6 @@ async function guardedAdapterCall(id, label, run) {
 }
 const ADAPTER_TIMEOUT_MARK = Symbol('adapter-timeout')
 
-/** 规范化：任何一家交上来的原始事件都收敛成同一形状；不合格的直接拒（spec §1.3 / t39 P0-2/P0-4/P0-5）。
- *
- * 拒收理由（都会进 counts.rejected 与日志，绝不静默吞掉）：
- *   kind-unknown     词表外（且不是可映射的旧词）
- *   title-missing    没有可显示的一行标题
- *   session-missing  sessionRef 为空——拿不到会话就进不了队列（spec §1.5 分水岭）
- *   completeness-missing  既没自报也没声明，无法诚实标注降级
- *   not-object       压根不是对象
- */
-function normalizeAdapterEvent(descriptor, raw, options) {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    noteAdapterReject(descriptor, 'not-object', raw)
-    return null
-  }
-  const rawKind = String(raw.kind ?? '')
-  let kind = rawKind
-  if (ADAPTER_LEGACY_KINDS.has(rawKind)) {
-    kind = ADAPTER_LEGACY_KINDS.get(rawKind)
-    const legacyKey = `${descriptor === null || descriptor === undefined ? '-' : descriptor.id}:${rawKind}`
-    if (!adapterLegacySeen.has(legacyKey)) {
-      adapterLegacySeen.add(legacyKey)
-      log(`adapter kind deprecated agent=${descriptor === null || descriptor === undefined ? '-' : descriptor.id} from=${rawKind} to=${kind}`)
-    }
-  }
-  if (!ADAPTER_CANON_KINDS.has(kind)) {
-    if (!adapterUnknownKinds.has(rawKind) && adapterUnknownKinds.size < 10) {
-      adapterUnknownKinds.add(rawKind)
-      log(`adapter kind unknown value=${uslice(rawKind, 32)}`)
-    }
-    noteAdapterReject(descriptor, 'kind-unknown', raw)
-    return null
-  }
-  const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : ''
-  if (rawTitle === '') {
-    noteAdapterReject(descriptor, 'title-missing', raw)
-    return null
-  }
-  const sessionRef = typeof raw.sessionRef === 'string' ? raw.sessionRef.trim() : ''
-  if (sessionRef === '') {
-    noteAdapterReject(descriptor, 'session-missing', raw)
-    return null
-  }
-  // t43 / M1：hook 入口与 poll 入口共用这一个校验函数，但**契约要求不同**：
-  // poll 是适配器自己的观测，允许回落到声明值；hook 是外部进程递进来的事实，
-  // 必须自带 completeness，否则就是幽灵行（宿主里根本没有这条待办）。
-  const declaredCompleteness = descriptor === null || descriptor === undefined ? undefined : descriptor.completeness
-  const explicitCompleteness = raw.completeness === 'partial' || raw.completeness === 'full' ? raw.completeness : null
-  const requireExplicit = options !== null && options !== undefined && options.requireExplicitCompleteness === true
-  const completeness = explicitCompleteness !== null
-    ? explicitCompleteness
-    : (requireExplicit ? null : (declaredCompleteness === 'partial' || declaredCompleteness === 'full' ? declaredCompleteness : null))
-  if (completeness === null) {
-    noteAdapterReject(descriptor, 'completeness-missing', raw)
-    return null
-  }
-  const agent = descriptor === null || descriptor === undefined ? String(raw.agent ?? 'unknown') : descriptor.id
-  const ts = Number.isFinite(raw.ts) ? Number(raw.ts) : Date.now()
-  // dedupeKey 缺省不再带 agent 前缀：item.id 已经是 `<agent>#<dedupeKey>`，
-  // 再拼一次会得到 `claude:claude:…` 这种重复前缀（t39 P0-1）。
-  const agentPrefix = `${agent}:`
-  let dedupeKey = typeof raw.dedupeKey === 'string' && raw.dedupeKey !== ''
-    ? uslice(redactSecrets(raw.dedupeKey), 160)
-    : `${kind}:${sessionRef}:${Math.round(ts / 1000)}`
-  // 生产者常把 agent 名拼进 dedupeKey；item.id 是 `<agent>#<dedupeKey>`，再留一次就成
-  // `codex#codex:…` 的重复前缀（t39 P0-1 明确点名这条）。这里削掉一次。
-  if (dedupeKey.startsWith(agentPrefix)) dedupeKey = dedupeKey.slice(agentPrefix.length)
-  const detail = typeof raw.detail === 'string' && raw.detail.trim() !== ''
-    ? uslice(redactSecrets(raw.detail), 600)
-    : null
-  return {
-    agent,
-    kind,
-    eventKind: kind,
-    title: uslice(redactSecrets(rawTitle), 160),
-    // detail 可选；没有就保持 null，让 HUD 不画空占位（t39 P0-4）。
-    detail,
-    sessionRef: uslice(sessionRef, 120),
-    ts,
-    dedupeKey,
-    options: Array.isArray(raw.options) ? raw.options.slice(0, 8).map((option) => redactSecrets(String(option))) : undefined,
-    // R3-H1：声明式 adapter 若自己带回了回执通道（answerRequest/answerToken/approvalId），
-    // 必须原样带到 item 上——否则折叠成一个桶后，桶里那些待办就再也点不动了。
-    answerRequest: typeof raw.answerRequest === 'string' && raw.answerRequest !== '' ? uslice(raw.answerRequest, 80) : undefined,
-    answerToken: typeof raw.answerToken === 'string' && raw.answerToken !== '' ? uslice(raw.answerToken, 80) : undefined,
-    approvalId: typeof raw.approvalId === 'string' && raw.approvalId !== '' ? uslice(raw.approvalId, 120) : undefined,
-    // t52：DuMate 的 question ID（que_…）——HUD 用它做「复制问题 ID」与排障关联。
-    questionRef: typeof raw.questionRef === 'string' && raw.questionRef !== '' ? uslice(raw.questionRef, 80) : undefined,
-    // 别家若给出了对应的 DSH 会话（例如从 DSH 派出去的任务），点击优先跳 DSH。
-    dshSession: typeof raw.dshSession === 'string' && raw.dshSession !== '' ? uslice(raw.dshSession, 120) : undefined,
-    // t53：降级/终止原因（task-complete / task-failed / aborted / process-exited / stale-no-progress）。
-    // 它决定了行文案与日志，不能让所有失败都写成同一个 `adapter-failed`。
-    reason: typeof raw.reason === 'string' && raw.reason !== '' ? uslice(raw.reason, 40) : undefined,
-    completeness,
-    toastOnly: raw.toastOnly === true,
-  }
-}
-
 function pushAdapterEvent(descriptor, event) {
   const store = adapterStore.get(descriptor.id) ?? new Map()
   store.set(event.dedupeKey, event)
@@ -2084,48 +1948,6 @@ const CLAUDE_DIR = join(homedir(), '.claude')
 const CLAUDE_SETTINGS = join(CLAUDE_DIR, 'settings.json')
 /** sid -> { kind, title, detail, ts, dedupeKey }：hook 是推送，这里只做「当前态」的落地 */
 const claudeLive = new Map()
-/**
- * 事件指纹（t39 F3）：同一会话的两条不同批准必须共存。
- *
- * 只用 `sid + kind` 做键时，「Bash: make build」会被后到的「git push --force」顶掉，
- * 而且 counts/rejected 都不动——用户永远看不到第一条（t37 已实测复现）。
- * 这里把「工具名 + 命令/问题摘要」折成 32 位 hash 塞进键里（djb2，不引依赖）。
- */
-function eventFingerprint(parts) {
-  const text = parts.map((part) => String(part ?? '')).join('\u0001')
-  let hash = 5381
-  for (let i = 0; i < text.length; i += 1) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0
-  return hash.toString(36)
-}
-/** 从 hook 的 stdin JSON 里抽字段（Claude 只保证 stdin，query 变量是猜的，t39 F5）。 */
-function parseHookPayload(raw) {
-  if (typeof raw !== 'string' || raw.trim() === '') return null
-  let data
-  try {
-    data = JSON.parse(uslice(raw, 20000))
-  } catch {
-    return null
-  }
-  if (data === null || typeof data !== 'object') return null
-  const toolInput = data.tool_input ?? data.toolInput ?? null
-  const command = typeof toolInput === 'string'
-    ? toolInput
-    : toolInput !== null && typeof toolInput === 'object'
-      ? (toolInput.command ?? toolInput.description ?? toolInput.question ?? toolInput.prompt ?? JSON.stringify(toolInput))
-      : ''
-  // R5-M3：真实 StopFailure payload 把原因放在**顶层**（`error` / `error.message` /
-  // `stop_reason` / `reason`），并没有 tool_input。旧代码只认 tool_input，于是
-  // 「优先取 error.message」这条路径在真机上永远走不到。候选顺序写在 spec §5-d。
-  const topLevelDetail = data.error?.message ?? data.error ?? data.stop_reason ?? data.reason
-  return {
-    event: uslice(String(data.hook_event_name ?? data.event ?? ''), 40),
-    sessionId: uslice(String(data.session_id ?? data.sessionId ?? ''), 80),
-    toolName: uslice(String(data.tool_name ?? data.toolName ?? ''), 80),
-    detail: uslice(String(topLevelDetail ?? command ?? ''), 240),
-    cwd: uslice(String(data.cwd ?? ''), 200),
-  }
-}
-
 function claudeSettings() {
   try {
     const parsed = JSON.parse(readFileSync(CLAUDE_SETTINGS, 'utf8'))
@@ -2138,16 +1960,6 @@ function claudeSettings() {
 function claudeHooksInstalled() {
   const { hooks } = claudeSettings()
   return hooks !== null && typeof hooks === 'object' && Object.keys(hooks).length > 0
-}
-
-// 规范词表（t39 P0-2）：内置生产者直接产出 needs-input / needs-approval / done / failed / running。
-// 旧词 question / approval 仍被 normalizeAdapterEvent 接受（给外部/声明式 adapter 的弃用映射）。
-const CLAUDE_EVENT_KIND = {
-  PermissionRequest: 'needs-approval',
-  Elicitation: 'needs-input',
-  Stop: 'done',
-  StopFailure: 'failed',
-  Notification: 'done',
 }
 
 registerAdapter({
@@ -2619,32 +2431,6 @@ const workbuddySeen = new Set()
 const workbuddyStats = { lines: 0, emitted: 0, ignored: 0, unknown: 0, approvals: 0 }
 const workbuddyUnknownTypes = new Set()
 
-/** 安全决策里「需要人处理」的 decision 取值（真机观测到 allowed/info/approved，
- *  denied/needs-approval/blocked 来自 WorkBuddy 的拒绝/待批/拦截分支）。 */
-const WORKBUDDY_PENDING_DECISIONS = new Set(['denied', 'needs-approval', 'blocked', 'ask-matched'])
-/** 已经落定的 decision：纯审计流水，绝不能当待办（否则每次 allow 都冒一条）。 */
-const WORKBUDDY_SETTLED_DECISIONS = new Set(['allowed', 'approved', 'info'])
-
-/** 从一条 audit-log 记录判定它是不是「等人处理」的安全决策（t54）。
- *
- * 真机字段是 `eventType` / `category` / `decision` / `commandPreview`，
- * 旧实现只认字面量 `file-safety.needs-approval`，于是 99% 的记录都落成 `?`、产出恒 0 条。
- * 这里的判据是「安全类别 + decision 未落定」，eventType 只作为二次线索。
- */
-function workbuddyVerdict(record) {
-  const eventType = String(record?.eventType ?? '')
-  const category = String(record?.category ?? (eventType.includes('.') ? eventType.split('.')[0] : ''))
-  const decision = String(record?.decision ?? '').toLowerCase()
-  const safety = category === 'command-safety' || category === 'file-safety'
-    || eventType.startsWith('command-safety.') || eventType.startsWith('file-safety.')
-  if (!safety) return { pending: false, reason: 'unknown-type' }
-  if (WORKBUDDY_SETTLED_DECISIONS.has(decision)) return { pending: false, reason: 'settled' }
-  if (WORKBUDDY_PENDING_DECISIONS.has(decision)) return { pending: true, reason: decision }
-  // decision 缺失时，eventType 的尾段仍能表达「待批/被拒/被拦」。
-  if (/\.(needs-approval|denied|blocked)$/.test(eventType)) return { pending: true, reason: eventType.split('.').pop() }
-  return { pending: false, reason: 'no-decision' }
-}
-
 /** 运行时说明：把「未识别事件类型」的真实取值暴露出来，便于发现 WorkBuddy 又加了新事件。
  *
  * 必须同时给 `probe().note` 用——`adapterSnapshot` 取的是「最近一次观测的 note」，
@@ -2655,17 +2441,6 @@ function workbuddyNote() {
     return '只读 audit-log：只有安全决策事件，没有会话生命周期事件，因此不提供完成态'
   }
   return `只读 audit-log：只有安全决策事件，不提供完成态；未识别事件类型 ${[...workbuddyUnknownTypes].slice(0, 3).join('、')}（不出条目）`
-}
-
-/** 一句话说明这条待办问的是什么：命令/路径预览优先，其次规则命中说明。 */
-function workbuddyPreview(record) {
-  const preview = String(record?.commandPreview ?? '').trim()
-  if (preview !== '') return uslice(redactSecrets(preview), 300)
-  const paths = record?.messageParams?.paths ?? record?.messageParams?.path ?? ''
-  const text = Array.isArray(paths) ? paths.join(', ') : String(paths)
-  if (text !== '') return uslice(redactSecrets(text), 300)
-  const rule = String(record?.messageParams?.matchedRule ?? '')
-  return rule === '' ? '' : uslice(redactSecrets(rule), 300)
 }
 
 function workbuddyAuditFile(now = new Date()) {
@@ -3009,102 +2784,29 @@ registerAdapter({
   },
 })
 
-/** 单条规范化事件 → feed item。id 前缀用 agent，避免和 DSH 的 session/approval id 撞车。 */
-// R3-H2：adapter 的 detail 经常是整包 JSON（`{"error":"session aborted while waiting"}`），
-// 直接塞进列表就是「不可读的机器串」。这里统一抽人话：JSON 优先取 error.message/error/message，
-// 否则取首行；再按 200 字截断（截断走 uslice，避免切开代理对）。
-function humanText(raw) {
-  if (raw === undefined || raw === null) return undefined
-  const text = typeof raw === 'string' ? raw : String(raw)
-  const trimmed = text.trim()
-  if (trimmed === '') return undefined
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(trimmed)
-      const candidate = parsed?.error?.message ?? parsed?.error ?? parsed?.message ?? parsed?.detail ?? parsed?.reason
-      if (typeof candidate === 'string' && candidate.trim() !== '') return uslice(candidate.trim(), 200)
-    } catch {}
-  }
-  return uslice(trimmed.split('\n')[0], 200)
-}
 
-// R3-M1：codex rollout 里 `*_ms` 是毫秒，老格式/别处偶有秒级字段；两个都认，秒级 ×1000 兜底。
-function eventTimeMs(ms, seconds, fallback) {
-  const millis = Number(ms)
-  if (Number.isFinite(millis) && millis > 0) return millis
-  const secs = Number(seconds)
-  if (Number.isFinite(secs) && secs > 0) return secs * 1000
-  return fallback
+/**
+ * 单条规范化事件 → feed item（R18 B-1）。
+ *
+ * 投影本体走 core（唯一核心，spec §1.2）；宿主只补 core 拿不到的那部分：
+ * adapter 的 label（只有插件的 registry 知道）不能替用户做决定（WorkBuddy 的「等批准」
+ * 只有审计日志、没有可回执的审批对象），所以动作路由在这里标注。
+ */
+function channelProjection(event) {
+  return {
+    answerChannel: typeof event.answerRequest === 'string' && event.answerRequest !== '' ? 'inline' : 'jump',
+    decideChannel: typeof event.approvalId === 'string' && event.approvalId !== '' ? 'host' : 'jump',
+    agentLabel: adapterRegistry.get(String(event.agent))?.label ?? String(event.agent ?? ''),
+  }
 }
 
 function adapterItem(event) {
-  // item.id 用 `#` 连接：规范事件里 dedupeKey 已不含 agent 前缀，这里再拼 agent 才是全局唯一，
-  // 也不会出现 `agent:agent:` 的重复前缀（t39 P0-1）。
-  const id = `${event.agent}#${event.dedupeKey}`
-  const base = {
-    id,
-    agent: event.agent,
-    source: event.agent,
-    // 规范词表随行下发（HUD 仍用 kind/status 的展示口径，两者不冲突）。
-    eventKind: event.eventKind,
-    completeness: event.completeness,
-    // 别家的会话不能按 DSH 的 sessionId 跳转：HUD 据此把「跳到会话」换成「看详情」。
-    jumpable: false,
-    sessionRef: event.sessionRef,
-    // t52：点击时要用它「复制问题 ID」；没有就是 undefined（不画空占位）。
-    questionRef: event.questionRef,
-    // t53：终态原因（task-complete / task-failed / aborted / process-exited / stale-no-progress）。
-    // done 行也要带——「这条为什么算完成」同样需要可复盘。
-    reason: event.reason,
-    dshSession: event.dshSession,
-    updatedAt: event.ts,
-  }
-  if (event.kind === 'needs-input') {
-    return {
-      ...base,
-      kind: 'question',
-      status: 'needs-answer',
-      title: event.title,
-      detail: event.detail,
-      // 有回执通道才「就地可答」；没有就只能是「回原工具里答」。
-      answerRequest: event.answerRequest,
-      answerToken: event.answerToken,
-      // 除 DSH 外没有一家实现 answer()（见 registerAdapter 的 capabilities），
-      // 所以 adapter 行永远只能 jump：HUD 据此把「✎ 回答…」换成「回 <Agent> 里答」，
-      // 而不是拿一个空的 approval id 去打 approval-decide（真机 bug）。
-      answerChannel: typeof event.answerRequest === 'string' && event.answerRequest !== '' ? 'inline' : 'jump',
-      agentLabel: adapterRegistry.get(String(event.agent))?.label ?? String(event.agent ?? ''),
-      dedupKey: `${id}#needs-input`,
-      questions: event.options === undefined
-        ? undefined
-        : [{ id: event.dedupeKey, question: event.title, options: event.options }],
-    }
-  }
-  if (event.kind === 'needs-approval') {
-    return {
-      ...base,
-      kind: 'approval',
-      status: 'needs-approval',
-      title: event.title,
-      detail: event.detail,
-      answerRequest: event.answerRequest,
-      answerToken: event.answerToken,
-      approvalId: event.approvalId,
-      dedupKey: `${id}#needs-approval`,
-    }
-  }
-  if (event.kind === 'failed') {
-    // F9：字段统一。adapter 事件只有 `detail`；feed 里失败行历史上用 `error`（HUD 的失败页读它），
-    // 所以这里同时给两份：`detail` 是规范字段，`error` 是给 HUD 的兼容别名，不是第二套语义。
-    // F9 + R3-H2：detail 是规范字段、error 是给 HUD 的兼容别名；两者都必须是**人话**。
-    const readable = humanText(event.detail)
-    return { ...base, kind: 'run', status: 'failed', title: event.title, detail: readable, error: readable, reason: event.reason ?? 'adapter-failed', dedupKey: `${id}#failed` }
-  }
-  if (event.kind === 'done') {
-    // done 的 dedupKey 必须与 HUD 的 doneKey 同形：`<id>#<finishedAt 毫秒>`（HUD 用它判「这条提醒过没」）。
-    return { ...base, kind: 'session', status: 'done', title: event.title, detail: event.detail, finishedAt: event.ts, dedupKey: `${id}#${Math.round(event.ts)}` }
-  }
-  return { ...base, kind: 'session', status: 'running', title: event.title, dedupKey: `${id}#running` }
+  const item = coreAdapterItem(event)
+  const channel = channelProjection(event)
+  if (item.kind === 'question') item.answerChannel = channel.answerChannel
+  if (item.kind === 'approval') item.decideChannel = channel.decideChannel
+  if (item.kind !== 'run') item.agentLabel = channel.agentLabel
+  return item
 }
 
 /**
@@ -3259,7 +2961,7 @@ const ADAPTER_FEED_BUDGET_MS = 800
 
 async function adapterFeed(ctx) {
   const now = Date.now()
-  adapterPassRejects = 0
+  const rejectsBefore = core.counters().passRejects
   const descriptors = adapterList()
   const tasks = descriptors.map((descriptor) => observeAdapter(descriptor, ctx, now).catch((failure) => ({
     status: {
@@ -3335,7 +3037,7 @@ async function adapterFeed(ctx) {
   if (budgetHit) log(`adapter feed budget hit ms=${ADAPTER_FEED_BUDGET_MS} adapters=${descriptors.length}`)
   // F7：feed 里这份与 `/x-radar/adapters` 必须是同一个投影（以前 feed 用本轮 statuses、
   // 路由用 adapterSnapshot，两边 note 会不一致：hooks 装好了 feed 还写「未安装」）。
-  return { items, adapters: adapterSnapshot(now), rejected: adapterPassRejects, partialKinds: adapterPartialKinds(now) }
+  return { items, adapters: adapterSnapshot(now), rejected: core.counters().passRejects - rejectsBefore, partialKinds: adapterPartialKinds(now) }
 }
 
 /** 预算超时后迟到的观察结果：只把事件与健康写回，不再参与本次响应。 */
@@ -3502,6 +3204,8 @@ async function buildRadar(ctx) {
       // 宿主重启后遗留的审批没有活 waiter：HUD 要说明「已无法处理」，
       // 而不是给用户一个点了必然失败的按钮。
       stale: approval.stale === true,
+      // 桥审批有真 id + 一次性 token：胶囊就地批准/拒绝是合法的。
+      decideChannel: 'host',
       runId: approval.runId ?? null,
       agent: typeof approval.agent === 'string' ? approval.agent : 'codex',
       title: describeApproval(approval),
@@ -3788,10 +3492,10 @@ async function buildRadar(ctx) {
   counts.partialKinds = agentFeed.partialKinds
   // rejected = poll 里规范化拒掉的条数 + 契约校验累计（按 reason 分类，排障能看出「为什么没进来」）。
   const rejectReasons = {}
-  for (const [reason, times] of adapterRejectReasons) rejectReasons[reason] = times
+  for (const [reason, times] of core.rejectReasons) rejectReasons[reason] = times
   // 本轮被拒条数：normalize 每次拒都会 noteAdapterReject（累计值进 rejectedReasons 做排障），
   // 这里只报「这一轮」的条数，避免把历史累计当成当下的 rejected（t39 自检时曾出现 4 vs 2）。
-  counts.rejected = adapterPassRejects
+  counts.rejected = agentFeed.rejected
   counts.rejectedReasons = rejectReasons
   counts.dropped = 0
 
@@ -4858,7 +4562,7 @@ function radarRoute(ctx) {
         declared,
         declaredDir: ADAPTER_DECL_DIR,
         kinds: [...ADAPTER_CANON_KINDS],
-        rejectedReasons: Object.fromEntries(adapterRejectReasons),
+        rejectedReasons: Object.fromEntries(core.rejectReasons),
       }), {
         status: 200,
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
