@@ -4130,6 +4130,8 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
     /// 展开态专用的指针巡检（4Hz）：不依赖 tracking area 的 mouseExited——
     /// 现场实测「离开不收」就是 mouseExited 没送达造成的。只在展开时跑。
     private var hoverWatchTimer: Timer?
+    /// 子视图态下「指针已经离开窗口」的起点；用于给 1.2s 宽限，而不是无限保持展开。
+    private var outsideSince: Date?
     /// 上一轮巡检时指针是否在窗口内：把「在里面 → 在外面」的边沿当作离开信号，立即收起。
     private var hoverWasInside = false
     /// 最近一次用户交互（点击/滚轮/按键）的时间：收起判定的宽限基准（t14-4）。
@@ -5466,7 +5468,26 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
             guard let self else { return }
             guard self.isExpanded else { self.stopHoverWatch(); return }
             guard !self.isDragging, !self.options.forceExpanded else { return }
-            guard self.detailMode == .summary, self.pendingApprovalId == nil else { return }
+            // 子视图（详情 / 审批 / 折叠列表 / 事件流）曾把巡检整个挂起：一旦进了子视图，
+            // 「展开后移开鼠标」就完全不收，只能手动点关闭。现场表现就是「展开后缩不回去」。
+            // 改为给 1.2s 宽限（够看完一段/做完一次判断），指针仍在外就连同子视图一起收起。
+            if self.detailMode != .summary || self.pendingApprovalId != nil {
+                if self.rootHovered() {
+                    self.hoverWasInside = true
+                    self.outsideSince = nil
+                } else if let since = self.outsideSince {
+                    if Date().timeIntervalSince(since) >= 1.2 {
+                        self.outsideSince = nil
+                        log("collapse reason=cursor-outside mode=\(self.detailMode)")
+                        self.closeDetail()
+                        self.setExpanded(false, animated: true)
+                    }
+                } else {
+                    self.outsideSince = Date()
+                }
+                return
+            }
+            self.outsideSince = nil
             if self.rootHovered() {
                 if self.collapseTimer != nil {
                     self.collapseTimer?.invalidate()

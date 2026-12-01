@@ -38,11 +38,13 @@ bash scripts/smoke.sh
 
 ### 从源码更新整合包
 
-`bundle/` 是唯一发布源，`bundle/lib/*` 由 `packages/*` 同步而来。改完成员源码后：
+**发布源就是这个仓库的根**（`index.js` + `lib/` + `packages/` + `members.json`）。R18 之后不再有 `bundle/` 中间层：
+成员源码在 DSH 工作区的 `plugins/` 与 `packages/`，由同步脚本直接落到本仓库的 `lib/` 与 `packages/`。
+改完成员源码后：
 
 ```bash
-bash ../scripts/sync-suite-bundle.sh   # 在 DSH 工作区根执行：packages → bundle/lib + members.json
-bash scripts/build-tarball.sh          # 重新打包
+bash ../scripts/sync-suite-bundle.sh   # 在 DSH 工作区根执行：plugins/ → lib/、packages/ → packages/、重生成 members.json
+bash scripts/build-tarball.sh          # 在当前仓库根打包（产物在 dist/，不入库）
 ```
 
 ## 胶囊怎么用

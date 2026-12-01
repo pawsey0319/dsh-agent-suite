@@ -2,6 +2,21 @@
 
 整合包 `@pawsey0319/dsh-agent-suite`。逐条对应可验证的行为与证据位置，不写「优化体验」这类无法核对的话。
 
+## 0.9.21 — 2026-12-01
+
+- 修：**HUD 子视图态收不起来**（用户现场：胶囊展开后缩不回去）。详情/审批/折叠列表移开后 1.2s 自动收起；HUD 重建为 `b3497adf4bc099b7…`，本版产物携带该修复。
+- 修：**Claude hooks 卸载会连带删掉用户自己的 hook**。旧逻辑按「组」判归属、按组 `filter` 删除，混合 matcher 组里非我方的命令一起没了。现在按**子 hook** 删除，只回收确实归属自己的组，其余 hooks 与组元数据（`matcher` 等）原样保留。
+- 修：**Codex notify 卸载后配置没还原**。原校验恒要求 `notify` 为非空数组，而卸载的正确结果可能是整条删掉；现按 uninstall 语义分别校验。
+- 改：**两宿主共用同一终态解析**。`plugins/dsh-task-radar` 的 `codexTurnState` 改为委托 `radar-core` 的 `parseRolloutLines`，同一 rollout 在两宿主得到同一结论（旧实现缺 `turn_complete`/`shutdown_complete`，插件侧把已完成的 turn 报成 running）。
+- 新增：**`--gate dual` 双产物门**（D-00…D-13）。A 从 `release/agent-suite` 的 HEAD、B 从主仓库 HEAD 各自 `git archive` 重建后解包核对：core 字节一致、HUD 同 sha、B 的 feed 契约与 fail-closed、rollback 不碰 A、真实配置 gate 前后不变、门结束无残留进程/端口。
+- 新增：D-05 加固 + **B 包 HUD 值钉死**（D-05b）。改正「旧字节一致地发布」这类静默缺陷：门禁要求产物里的 HUD sha256 等于 `b3497adf…`，不等于已知旧值 `6ea8e7d7ca45…`，否则 BLOCKED。
+- 新增：`packages/agent-radar/scripts/pack.sh` —— 独立包 B 的规格打包脚本（相对布局、打进 `radar-core` 与 `radar-hud` 二进制）。
+- 修：`plugins/dsh-task-radar/package.json` 的 `files` 删掉三条已不存在的 `native/*`。**插件不单独发布到 npm**，分发路径是仓库根整合包；HUD 由 `packages/radar-hud/` 提供、随整合包与独立包携带。
+- 修：`release/agent-suite/scripts/build-tarball.sh` 两处失效路径（`bundle/` → 仓库根、`lib/radar/native/RadarHUD` → `packages/radar-hud/RadarHUD`）。
+- 修：文档现行时纠错（`README.md`、`docs/RELEASE.md`）：发布源不再是 `bundle/`，包构成与版本行按实际更新；历史段落保留原值并加「历史记录」标注。
+- 组件版本：`dsh-task-radar` **0.7.7**、`radar-core` **1.0.0**、`radar-hud` `b3497adf4bc099b7`、`agent-radar` **1.0.0**。
+- 验证：`docs/verify/t43-repro/t43-checks.mjs` **94/94**；`packages/radar-core/test` 25/25；`packages/agent-radar/test` 75/75；`--gate dual` **17 通过 / 0 失败 / 0 警告**。
+
 ## 0.9.20 — 2026-11-30
 
 - 修：**WorkBuddy 待批准点「批准」提示「胶囊没拿到回执通道」**（用户现场）。WorkBuddy 的审批来自审计日志（`~/.workbuddy/audit-log/*.jsonl`），没有可回执的审批对象（无 `approvalId`）；旧逻辑在空 id 分支一律弹这条错误。现在服务端在条目上投影 `decideChannel`（`host` 有 id+token 可代答 / `jump` 只能回原 App），HUD 对 `jump` 画成只读面板（「‹ 关闭」+「回 <Agent> 里处理」），点击直接打开那家 App，不再假装能提交。

@@ -14,12 +14,14 @@
 | `lib/agent-bridge/**` | 外部 run 桥（Codex / Claude Code / WorkBuddy）+ `bin/dsh-bridge` CLI |
 | `lib/judge/**` | L1 验收判别层（契约 → 确定性检查 → LLM 裁决 → 通知门 → 返工） |
 | `lib/office/**` | 办公产物扫描与 Finder 定位 |
-| `lib/radar/**` | 桌面胶囊宿主侧 + `native/RadarHUD`（**已编译的 macOS arm64 二进制**，另附 `RadarHUD.swift` 与 `build.sh` 便于重编） |
+| `lib/radar/**` | 桌面胶囊宿主侧（插件入口；HUD 由 `packages/radar-hud/` 提供） |
+| `packages/radar-hud/{RadarHUD,RadarHUD.swift}` | **已编译的 macOS arm64 胶囊二进制**（另附 `RadarHUD.swift` 与 `build.sh` 便于重编）；R18 起由一份 Swift 供 DSH 插件与独立包共用 |
+| `packages/radar-core/src/**` | 唯一核心（事件模型/归一化/投影），DSH 插件与独立包 `agent-radar` 共用同一份字节 |
 
-版本：agent-bridge 0.6.1 / judge 0.1.3 / office-artifacts 0.1.1 / task-radar 0.5.0 / suite 0.8.1。
+版本：agent-bridge 0.5.2 / judge 0.1.4 / office-artifacts 0.1.2 / task-radar 0.7.7 / radar-core 1.0.0 / suite 0.9.21。
 
-**唯一发布源**是仓库里的 `release/agent-suite/bundle/`；`/tmp` 只放构建产物，不承担安装来源。
-构建：`bash scripts/build-tarball.sh`（产物在 `dist/`，`dist/` 不入库）。
+**发布源就是这个仓库的根**（`index.js` + `lib/` + `packages/` + `members.json`）；`/tmp` 只放构建产物，不承担安装来源。
+构建：`bash scripts/build-tarball.sh`（在本仓库根打包，产物在 `dist/`，`dist/` 不入库）。
 
 
 > 历史说明：`.github/workflows/publish-npm.yml` 是 0.7 时代「四个包分别发 npm」的遗留流程。
@@ -56,7 +58,7 @@ curl -s localhost:<web 端口>/agent-suite/health   # ok=true 且四成员 state
 bash scripts/smoke.sh                              # 五项全 ✅
 ```
 
-`dsh-bridge` 可直接用：`bundle/lib/agent-bridge/bin/dsh-bridge doctor|run|list|show|approve`。
+`dsh-bridge` 可直接用：`lib/bridge/bin/dsh-bridge doctor|run|list|show|approve`。
 
 ## 三、卸载
 
@@ -100,6 +102,8 @@ CLI 端口发现顺序：`DSH_BRIDGE_URL` → `hosts/<port>/bridge-url.json` 中
 清理：直接删 `~/.dsh/agent-bridge/hosts/<port>/` 里已退出宿主的目录即可，运行中的宿主不受影响（下次启动会重建自己的目录）。
 
 ## 六、0.8.1 验收记录（2026-11-17）
+
+> 历史记录：本段中 `bundle/`、`lib/radar/native/*`、文件字节数与 sha256 均为当时（0.8.1）的结构与取值，原样保留；R18 后发布源为仓库根（`index.js` + `lib/` + `packages/`），HUD 已迁至 `packages/radar-hud/`。
 
 - 发布源：`release/agent-suite/bundle/`（git `3eff69b` + tag `v0.8.1`）；`/tmp/release` 已改成纯构建产物目录。
 - tarball：`dist/pawsey0319-dsh-agent-suite-0.8.1.tgz`，355298 字节 / 41 个文件，
@@ -171,6 +175,8 @@ GET /x-radar/health      → {"ok":true,"clientHalf":{…},"host":{"port":51651,
 已知限制：`/x-radar/jump-status` 只保留最近 60s 的记录；HUD 轮询上限 12s，比服务端 8s 窗口多一次容错。降级路径会真的把 DSH App 端到前台（找不到具体会话），这是 PRD 2.23 的预期行为。
 
 ## 九、0.8.1 重新打包与安装复验（2026-11-17，t21）
+
+> 历史记录：本段中 `bundle/`、`lib/radar/native/*`、文件字节数与 sha256 均为当时（0.8.1）的结构与取值，原样保留；R18 后发布源为仓库根（`index.js` + `lib/` + `packages/`），HUD 已迁至 `packages/radar-hud/`。
 
 按 §二 流程用 `release/agent-suite/scripts/build-tarball.sh` 重建（唯一发布源 `release/agent-suite/bundle`）：
 
