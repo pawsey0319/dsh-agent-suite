@@ -1,66 +1,104 @@
-# DSH Agent Suite
+# Agent Radar — 多 Agent 进度雷达
 
-让 **DeepSeek Harness（DSH）** 成为一个入口：在对话里调用 Codex / Claude Code / WorkBuddy，任务完成与待批准事件出现在桌面胶囊上，办公产物一键回看。
+一个本地雷达，把 **DSH / Claude Code / Codex / WorkBuddy** 的任务状态收进同一个视图：
+谁在跑、谁在等你批准、谁刚做完还没看。桌面胶囊 + 本地 HTTP，全部在本机，不联网。
 
-> 只改 profile 的 bundle，不修改 `app.asar`。全部为本地插件。
+> 不是一个「DSH 插件」，而是**一份核心、两种交付**：
+> 用 DSH 就装插件；不装 DSH 也能用独立进程看 Claude Code / Codex / WorkBuddy。
 
 ## 包含什么
 
+**核心（唯一一份，两边共用）**
+
 | 包 | 作用 |
 | --- | --- |
-| [`@pawsey0319/dsh-agent-bridge`](packages/dsh-agent-bridge) | 把 Codex / Claude Code / WorkBuddy 接成「外部 run」，逐事件记录、审批回传、聚合 API 上行；带 `dsh-bridge` 命令行 |
-| [`@pawsey0319/dsh-judge`](packages/dsh-judge) | L1 验收判别层：任务契约 → 确定性检查 → LLM 裁决 → 通知门 → 返工 |
-| [`@pawsey0319/dsh-task-radar`](packages/dsh-task-radar) | 桌面悬浮胶囊（原生 AppKit）：运行中 / 待批准 / 完成未看 / 办公产物 |
-| [`@pawsey0319/dsh-office-artifacts`](packages/dsh-office-artifacts) | 扫描工作区里的 docx/xlsx/pptx/pdf，并在 Finder 中定位 |
+| `packages/radar-core` | 统一事件模型 `eventModel 1.0.0`：归一化、去重、优先级、三家 agent 的解析器 |
+| `packages/radar-hud` | 桌面胶囊（原生 AppKit 二进制，随包分发，无需本机编译 Swift） |
 
-## 安装（macOS arm64）
+**交付 A：DSH 插件**（`pawsey0319-dsh-agent-suite-*.tgz`）
 
-**一次装一个包**：整合包内含四个成员与原生胶囊二进制，不再需要逐个安装、也不需要本机编译 Swift。
+| 成员 | 作用 |
+| --- | --- |
+| `@pawsey0319/dsh-task-radar` | 把核心事件画成胶囊；跳回会话、接管提问、清账 |
+| `@pawsey0319/dsh-agent-bridge` | 把 Codex / Claude Code / WorkBuddy 接成「外部 run」，带 `dsh-bridge` 命令行 |
+| `@pawsey0319/dsh-judge` | L1 验收判别层：契约 → 确定性检查 → LLM 裁决 → 通知门 |
+| `@pawsey0319/dsh-office-artifacts` | 扫描工作区里的 docx/xlsx/pptx/pdf，并在 Finder 中定位 |
 
-1. 从 [Releases](https://github.com/pawsey0319/dsh-agent-suite/releases) 下载 `pawsey0319-dsh-agent-suite-<版本>.tgz`，
-   或本机构建：`bash scripts/build-tarball.sh`（产物在 `dist/`）。
-2. 在 DSH 里安装（插件管理 → 安装 bundle → 粘贴本地绝对路径或 Release 直链）：
-   ```
-   plugin_manager install_bundle /绝对路径/pawsey0319-dsh-agent-suite-0.8.1.tgz
-   # 或直链
-   plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.8.1/pawsey0319-dsh-agent-suite-0.8.1.tgz
-   ```
-3. **重启 DSH**（宿主侧插件要换新一代模块；前端只要 Cmd+R）。
-4. 验收：
+**交付 B：独立守护进程**（`agent-radar-*.tgz`）
 
-```bash
-bash scripts/smoke.sh
-```
+| 组成 | 作用 |
+| --- | --- |
+| `agent-radar` CLI | 安装器 / 守护进程 / doctor / 升级回滚，默认 dry-run |
+| 三家接入 | Claude Code hooks、Codex notify 链、WorkBuddy 审计日志 |
+| 本地 HTTP | `127.0.0.1:47821`，胶囊从它取数；也可以给别的工具当数据源 |
 
-期望五项全 ✅：雷达 feed / `doctor` probe / codex 一句话 / claude 一句话 / 办公产物。
+## 安装
 
-装完可用 `curl -s localhost:<端口>/agent-suite/health` 看四个成员是否都 `mounted`。
+两种方式，按你手边的工具选一个。
 
-### 从源码更新整合包
+### 方式一：终端一条命令
 
-**发布源就是这个仓库的根**（`index.js` + `lib/` + `packages/` + `members.json`）。R18 之后不再有 `bundle/` 中间层：
-成员源码在 DSH 工作区的 `plugins/` 与 `packages/`，由同步脚本直接落到本仓库的 `lib/` 与 `packages/`。
-改完成员源码后：
+**独立版（不依赖 DSH，看 Claude Code / Codex / WorkBuddy）**
 
 ```bash
-bash ../scripts/sync-suite-bundle.sh   # 在 DSH 工作区根执行：plugins/ → lib/、packages/ → packages/、重生成 members.json
-bash scripts/build-tarball.sh          # 在当前仓库根打包（产物在 dist/，不入库）
+curl -fL -o /tmp/agent-radar.tgz \
+  https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/agent-radar-1.0.0.tgz \
+&& rm -rf ~/.agent-radar/pkg && mkdir -p ~/.agent-radar/pkg \
+&& tar -xzf /tmp/agent-radar.tgz -C ~/.agent-radar/pkg --strip-components=1 \
+&& node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs doctor
 ```
+
+装好后接上各家（**默认 dry-run，只打印要改什么**；确认无误再加 `--apply`）：
+
+```bash
+AR="node $HOME/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs"
+$AR install --all            # 先看计划：要写哪些 hook / notify
+$AR install --all --apply    # 真写入（写前备份，失败回滚）
+$AR start                    # 起守护进程 + 胶囊
+$AR doctor                   # 11 项只读体检
+```
+
+**DSH 插件**
+
+```bash
+plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/pawsey0319-dsh-agent-suite-0.9.21.tgz
+```
+
+装完重启 DSH，再跑 `bash scripts/smoke.sh`（期望五项全 ✅）。
+
+### 方式二：在 agent 里用自然语言装
+
+把下面这段原样丢给 **Claude Code / Codex / DSH** 任意一个，它会自己完成下载、校验、安装，并在写入任何配置前先给你看计划：
+
+```text
+帮我装一下 agent-radar（多 agent 进度雷达），按下面步骤来，每一步做完告诉我结果：
+
+1. 下载 https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/agent-radar-1.0.0.tgz
+   到 /tmp/agent-radar.tgz，解到 ~/.agent-radar/pkg（tar --strip-components=1，先清空旧目录）。
+2. 用 `node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs --version` 确认版本是 1.0.0。
+3. 跑 `... install --all`（只有 dry-run，先别写），把计划贴给我看。
+4. 我确认后你再跑 `... install --all --apply`，然后 `... start`、`... doctor`。
+5. 任何一步失败就停下，把命令和报错原样贴出来，不要自己改配置绕过去。
+
+注意：写入 ~/.claude/settings.json 或 ~/.codex/config.toml 前必须有备份；不要把 token 之类的内容打印出来。
+```
+
+如果你用的是 DSH，也可以直接说「装这个 bundle：<上面 A 包的 release 链接>」，剩下的交给插件管理器。
 
 ## 胶囊怎么用
 
-- **悬停**展开任务列表，**双击**回到 DSH；
+- **悬停**展开任务列表，**双击**回到 DSH（独立版双击打开对应 App）；
 - 圆球颜色：**红** = 有任务等你批准，**绿** = 有任务完成未看；
-- 点 **待批准** 行 → 直接批准/拒绝；
-- 点 **完成** 行 → 跳回那段对话；
-- 点 **进行中** 行 → 看当前进度（已运行时长、最近活动、下一步）；
-- 点 **产物** 行 → Finder 定位文件。
+- 点 **待批准** 行：可回执的（DSH 桥）直接批准/拒绝；只读来源（WorkBuddy）显示「回 WorkBuddy 里处理」并打开该 App；
+- 点 **完成** 行 → 跳回那段对话 / 打开对应 App；
+- 点 **进行中** 行 → 进度（已运行时长、最近活动、下一步）；点 **产物** 行 → Finder 定位；
+- 进了详情/审批/事件流后，**鼠标移开约 1.2 秒自动收回**胶囊。
 
 ## 前置条件
 
 - macOS **arm64**（胶囊是原生 AppKit 二进制，已随包分发）
-- DSH 桌面版
-- 可选：Codex（随 DSH 自带）、Claude Code CLI、WorkBuddy.app
+- Node.js ≥ 18（独立版与安装器）
+- 可选：DSH 桌面版、Claude Code CLI、Codex CLI、WorkBuddy.app
 - 聚合 API：读 `~/.dsh/profiles/desktop/cordis.patch.yml` 里 `llm-pi-ai` 的第一个 provider，插件不另存配置
 
 ## 文档
