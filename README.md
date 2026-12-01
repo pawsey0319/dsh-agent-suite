@@ -42,7 +42,7 @@
 
 ```bash
 curl -fL -o /tmp/agent-radar.tgz \
-  https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/agent-radar-1.0.0.tgz \
+  https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/agent-radar-1.0.1.tgz \
 && rm -rf ~/.agent-radar/pkg && mkdir -p ~/.agent-radar/pkg \
 && tar -xzf /tmp/agent-radar.tgz -C ~/.agent-radar/pkg --strip-components=1 \
 && node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs doctor
@@ -61,7 +61,7 @@ $AR doctor                   # 11 项只读体检
 **DSH 插件**
 
 ```bash
-plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/pawsey0319-dsh-agent-suite-0.9.21.tgz
+plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/pawsey0319-dsh-agent-suite-0.9.22.tgz
 ```
 
 装完重启 DSH，再跑 `bash scripts/smoke.sh`（期望五项全 ✅）。
@@ -73,9 +73,9 @@ plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/rele
 ```text
 帮我装一下 agent-radar（多 agent 进度雷达），按下面步骤来，每一步做完告诉我结果：
 
-1. 下载 https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.21/agent-radar-1.0.0.tgz
+1. 下载 https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/agent-radar-1.0.1.tgz
    到 /tmp/agent-radar.tgz，解到 ~/.agent-radar/pkg（tar --strip-components=1，先清空旧目录）。
-2. 用 `node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs --version` 确认版本是 1.0.0。
+2. 用 `node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs --version` 确认版本是 1.0.1。
 3. 跑 `... install --all`（只有 dry-run，先别写），把计划贴给我看。
 4. 我确认后你再跑 `... install --all --apply`，然后 `... start`、`... doctor`。
 5. 任何一步失败就停下，把命令和报错原样贴出来，不要自己改配置绕过去。

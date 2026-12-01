@@ -18,7 +18,7 @@
 | `packages/radar-hud/{RadarHUD,RadarHUD.swift}` | **已编译的 macOS arm64 胶囊二进制**（另附 `RadarHUD.swift` 与 `build.sh` 便于重编）；R18 起由一份 Swift 供 DSH 插件与独立包共用 |
 | `packages/radar-core/src/**` | 唯一核心（事件模型/归一化/投影），DSH 插件与独立包 `agent-radar` 共用同一份字节 |
 
-版本：agent-bridge 0.5.2 / judge 0.1.4 / office-artifacts 0.1.2 / task-radar 0.7.7 / radar-core 1.0.0 / suite 0.9.21。
+版本：agent-bridge 0.5.2 / judge 0.1.4 / office-artifacts 0.1.2 / task-radar 0.7.7 / radar-core 1.0.0 / suite 0.9.22。
 
 **发布源就是这个仓库的根**（`index.js` + `lib/` + `packages/` + `members.json`）；`/tmp` 只放构建产物，不承担安装来源。
 构建：`bash scripts/build-tarball.sh`（在本仓库根打包，产物在 `dist/`，`dist/` 不入库）。

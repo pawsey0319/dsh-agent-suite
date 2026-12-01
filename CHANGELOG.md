@@ -2,6 +2,15 @@
 
 整合包 `@pawsey0319/dsh-agent-suite`。逐条对应可验证的行为与证据位置，不写「优化体验」这类无法核对的话。
 
+## 0.9.22 — 2026-12-01
+
+- 改：**README 重写为多 agent 雷达定位**。这份包不再只讲「DSH 装个胶囊」：开头先说清它盯的是 Claude Code / Codex / WorkBuddy / DSH 四路 agent 的进度，再把安装压成两种——①终端四条命令（curl + tar + doctor + install `--apply`）；②把一段自然语言丢给任意一个 agent，让它自己下载、校验、先给计划再动手。两者用的是同一份产物与同一套 `--dry-run` 默认值。
+- 改：**独立包 `agent-radar` 升到 1.0.1**（本包 `packages/` 侧同步）。相对 1.0.0 的唯一行为变更是 L-2：WorkBuddy 无预览的待批条目在标题后追加 `#<pairKey 短哈希>`，同一次会话里两条「等待批准」不再长得一模一样。协议（HTTP 路由、事件字段、`EVENT_MODEL_VERSION`）不变，1.0.0 的宿主无需跟着升。
+- 修：**WorkBuddy 待批标题不可区分**（L-2）。`~/.workbuddy/audit-log` 的待批准记录没有可读摘要时，旧标题一律是「等待批准」，两条并列就得逐条点开才知道是哪条。现在取记录 `pairKey` 的 `sha256` 前 4 位拼成 `#a1b2`，同一记录稳定、不同记录可区分；有预览文本时仍然优先用预览。
+- 改：`packages/agent-radar/README.md` 进包。解包后 `package/packages/agent-radar/README.md` 就在，用户不必回仓库翻文档。
+- 组件版本：`dsh-task-radar` **0.7.7**、`radar-core` **1.0.0**、`radar-hud` `b3497adf4bc099b7`、`agent-radar` **1.0.1**。
+- 验证：`docs/verify/t43-repro/t43-checks.mjs` **94/94**；`packages/radar-core/test` 25/25；`packages/agent-radar/test` 78/78；`--gate dual` **17 通过 / 0 失败 / 0 警告**。
+
 ## 0.9.21 — 2026-12-01
 
 - 修：**HUD 子视图态收不起来**（用户现场：胶囊展开后缩不回去）。详情/审批/折叠列表移开后 1.2s 自动收起；HUD 重建为 `b3497adf4bc099b7…`，本版产物携带该修复。
