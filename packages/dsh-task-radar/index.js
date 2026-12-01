@@ -42,6 +42,7 @@ import { basename, dirname, join } from 'node:path'
 import {
   ADAPTER_CANON_KINDS,
   CLAUDE_EVENT_KIND,
+  CODEX_TERMINAL_TYPES,
   EVENT_MODEL_VERSION,
   adapterItem as coreAdapterItem,
   createRadarCore,
@@ -49,6 +50,7 @@ import {
   eventTimeMs,
   humanText,
   parseHookPayload,
+  parseRolloutLines,
   redactSecrets,
   uslice,
   workbuddyPreview,
@@ -2578,88 +2580,37 @@ function codexDayDirs(now = new Date()) {
   return dirs
 }
 
-/** 读 rollout 尾部若干行，判断这次 turn 走到哪了。只读、只取最后 40 行。 */
+/**
+ * 读一个 rollout 文件，判断这次 turn 走到哪了（spec §5.3）。
+ *
+ * 终态解析/分类**一律交给 core 的 `parseRolloutLines`**（R18 双分发单核心，spec §1.1/§1.2）：
+ * 插件与独立包 agent-radar 必须对同一份 rollout 得出同一个结论。旧实现自己维护一张
+ * 终态表，漏了 `turn_complete` / `shutdown_complete` / `turn_started`，于是
+ * 「event_msg/task_started + 同 turn 的 turn_complete」在本宿主上 completed=null（永远 running），
+ * 而 core 侧正确地判 done——同一份日志两个宿主显示两种状态（t17 B1）。
+ *
+ * 本函数只剩「读文件」这一层 IO 外壳，判定全部下沉。
+ */
 function codexTurnState(path) {
-  const text = readFileSync(path, 'utf8')
-  const lines = text.split('\n').filter((line) => line.trim() !== '')
-  const tail = lines.slice(-40)
-  let cwd = ''
-  let started = null
-  let completed = null
-  let failed = null
-  // t53：把「这是哪种终止」带出去，日志与行文案据此区分 task-complete / aborted / task-failed。
-  let failedKind = ''
-  // t55：行的身份 = 这一次提问，而不是 cwd 目录名。
-  // 旧实现拿 `basename(cwd)` 当标题，同一目录下的十几个 rollout 全叫「yun-x」，
-  // 用户看到的是「Codex 没有完成：yun-x」——跨 rollout 串味、且看不出让它干什么。
-  // 现在取该 rollout 里第一条**真人** user 输入（跳过 environment_context / skills_instructions
-  // 这类注入），截 40 字；取不到才回落到目录名的短形式。
-  let prompt = ''
-  for (const line of lines) {
-    let record
-    try {
-      record = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (String(record.type ?? '') !== 'response_item') continue
-    const item = record.payload ?? {}
-    if (String(item.type ?? '') !== 'message' || String(item.role ?? '') !== 'user') continue
-    const parts = Array.isArray(item.content) ? item.content : []
-    const body = parts
-      .filter((part) => part !== null && typeof part === 'object' && typeof part.text === 'string')
-      .map((part) => String(part.text))
-      .join('\n')
-      .trim()
-    if (body === '') continue
-    // 注入块：`<environment_context>` / `<skills_instructions>` 之类，不是用户的问题。
-    if (body.startsWith('<') && body.indexOf('>') > 0) continue
-    prompt = uslice(body.replace(/\s+/g, ' ').trim(), 40)
-    break
+  let text = ''
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return { cwd: '', prompt: '', started: null, terminal: null }
   }
-  for (const line of tail) {
-    let record
-    try {
-      record = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const type = String(record.type ?? '')
-    const payload = record.payload ?? {}
-    if (type === 'turn_context' && typeof payload.cwd === 'string') cwd = payload.cwd
-    // t53：codex 的终止事件不止 task_complete。真机里还见过 `turn_aborted`（用户 Esc）
-    // 与 `task_failed`（工具/网络失败），以及裸 `error` 记录。旧实现只认 task_complete →
-    // 「一轮已经结束」的 rollout 永远停在 running（用户看到的「codex 一直显示运行中」）。
-    // t55：再把 `turn_canceled` / `turn_cancelled` / `interrupted` 纳入终态——
-    // 删掉一轮不等于没结束，停在 running 才是最糟的谎。
-    if (type === 'error') failed = String(payload.message ?? record.message ?? 'codex error')
-    if (type === 'turn_aborted' || type === 'turn_canceled' || type === 'turn_cancelled' || type === 'interrupted') {
-      failed = String(payload.reason ?? payload.message ?? type)
-      failedKind = type
-    }
-    if (type === 'task_failed') {
-      failed = String(payload.error ?? payload.message ?? 'task failed')
-      failedKind = 'task_failed'
-    }
-    if (type === 'event_msg') {
-      const inner = String(payload.type ?? '')
-      if (inner === 'task_started') started = { ts: eventTimeMs(payload.started_at_ms, payload.started_at, Date.now()), turn: String(payload.turn_id ?? '') }
-      if (inner === 'task_failed' || inner === 'turn_aborted' || inner === 'turn_canceled' || inner === 'interrupted') {
-        // 失败/中断同样带 turn_id 与时间：用它的 ts 判定，而不是拿 mtime 当发生时间。
-        failed = String(payload.error ?? payload.message ?? payload.reason ?? (inner === 'turn_aborted' ? 'turn aborted' : inner))
-        failedKind = inner
-      }
-      if (inner === 'task_complete') {
-        completed = {
-          // R3-M1：`*_ms` 优先；秒级 `completed_at` 也要认（否则会退化成「现在」，把历史完成伪装成刚完成）。
-          ts: eventTimeMs(payload.completed_at_ms, payload.completed_at, Date.now()),
-          turn: String(payload.turn_id ?? ''),
-          text: typeof payload.last_agent_message === 'string' ? payload.last_agent_message : '',
-        }
-      }
-    }
-  }
-  return { cwd, started, completed, failed, failedKind, prompt }
+  const parsed = parseRolloutLines(text.split('\n').filter((line) => line.trim() !== ''))
+  // 新一轮已经开始（started 晚于上一条终态）→ 旧终态作废，按 running 报。
+  // 这一条与 packages/agent-radar/src/adapters/codex.js:319 同口径。
+  const staleTerminal = parsed.started !== null && parsed.terminal !== null && parsed.started.ts > parsed.terminal.ts
+  return { cwd: parsed.cwd, prompt: parsed.prompt, started: parsed.started, terminal: staleTerminal ? null : parsed.terminal }
+}
+
+/** 终态 → 行内 reason（spec §5.3）。两宿主共用这一条映射，谁再分叉谁失败。 */
+function codexReasonOf(terminal) {
+  if (terminal.kind === 'done') return 'task-complete'
+  // core 把中断类统一成 `aborted:<一句话原因>`；行内只标 aborted，原因进 detail。
+  if (String(terminal.reason).startsWith('aborted:')) return 'aborted'
+  return String(terminal.reason)
 }
 
 registerAdapter({
@@ -2715,33 +2666,32 @@ registerAdapter({
         const thread = name.replace(/^rollout-/, '').replace(/\.jsonl$/, '')
         // t55：一行一轮 = 一条 rollout；标题给「这次让它干什么」，而不是 cwd 目录名。
         const label = state.prompt !== '' ? state.prompt : (state.cwd !== '' ? basename(state.cwd) : uslice(thread, 8))
-        if (state.failed !== null) {
-          const key = `codex:${thread}:failed`
+        const terminal = state.terminal
+        if (terminal !== null) {
+          // 终态键与 kind/reason 全部取自 core 的解析结果（spec §5.3）：done 用 `<thread>:done:<ts>`，
+          // failed 用 `<thread>:failed:<turn>`（turn 缺失时退到 ts）——与 packages/agent-radar 同形，
+          // 两个宿主对同一份 rollout 必须给出同一个键、同一个 kind、同一个 reason。
+          const isDone = terminal.kind === 'done'
+          const key = isDone ? `codex:${thread}:done:${terminal.ts}` : `codex:${thread}:failed:${terminal.turn || terminal.ts}`
           retract.add(`codex:${thread}:running`)
           if (!codexSeen.has(key)) {
             rememberCodexSeen(key)
-            const why = state.failedKind === '' ? '' : `（${state.failedKind}）`
-            events.push({
-              kind: 'failed',
-              title: `Codex 失败：${label}${why}`,
-              detail: uslice(state.failed, 400),
-              sessionRef: thread,
-              ts: info.mtimeMs,
-              dedupeKey: key,
-              reason: state.failedKind === 'turn_aborted' ? 'aborted' : 'task-failed',
-              completeness: 'partial',
-            })
-            log(`codex terminal thread=${uslice(thread, 24)} kind=${state.failedKind === '' ? 'error' : state.failedKind} -> failed`)
-          }
-          continue
-        }
-        if (state.completed !== null) {
-          const key = `codex:${thread}:done:${state.completed.ts}`
-          retract.add(`codex:${thread}:running`)
-          if (!codexSeen.has(key)) {
-            rememberCodexSeen(key)
-            events.push({ kind: 'done', title: `Codex 完成：${label}`, detail: uslice(state.completed.text, 300), sessionRef: thread, ts: state.completed.ts || info.mtimeMs, dedupeKey: key, reason: 'task-complete', completeness: 'partial' })
-            log(`codex terminal thread=${uslice(thread, 24)} kind=task_complete -> done`)
+            if (isDone) {
+              events.push({ kind: 'done', title: `Codex 完成：${label}`, detail: uslice(terminal.text, 300), sessionRef: thread, ts: terminal.ts || info.mtimeMs, dedupeKey: key, reason: 'task-complete', completeness: 'partial' })
+            } else {
+              const why = terminal.type === '' ? '' : `（${terminal.type}）`
+              events.push({
+                kind: 'failed',
+                title: `Codex 失败：${label}${why}`,
+                detail: uslice(terminal.reason, 400),
+                sessionRef: thread,
+                ts: terminal.ts || info.mtimeMs,
+                dedupeKey: key,
+                reason: codexReasonOf(terminal),
+                completeness: 'partial',
+              })
+            }
+            log(`codex terminal thread=${uslice(thread, 24)} kind=${terminal.type} -> ${terminal.kind}`)
           }
           continue
         }
