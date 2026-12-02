@@ -1,8 +1,8 @@
 {
   "manifestVersion": 1,
   "name": "@pawsey0319/dsh-agent-suite",
-  "version": "0.9.22",
-  "generatedAt": "2026-12-01T06:47:27Z",
+  "version": "0.9.23",
+  "generatedAt": "2026-12-02T04:23:45Z",
   "platform": {
     "os": [
       "darwin"
@@ -28,7 +28,7 @@
     {
       "label": "bridge",
       "name": "@local/dsh-agent-bridge",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "description": "把 Codex（app-server）作为外部 run 接入 DSH：结构化事件原样落盘 + HTTP/SSE 事件出口 + 审批队列（DSH one-console P1）",
       "package": "lib/bridge/package.json",
       "entry": "lib/bridge/index.js",
