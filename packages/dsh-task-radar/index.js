@@ -4875,6 +4875,41 @@ function repairUrlFile(port, control) {
  * - 已有进程但已死 / pid 身份不符时清理后重启；
  * - 记每次启动/复活，失败不吞。
  */
+/** 0.9.24（2026-12-02 用户：「两个胶囊这个问题出现很多次了」）：根治孤儿 HUD。
+ *  真实根因：HUD 是 detached 进程，宿主退出/换端口后它成为 ppid=1 的孤儿，
+ *  而每个宿主只管理自己 hosts/<port>/hud.pid，谁也不负责收别人的 —— 于是旧端口那个胶囊一直在。
+ *  做法：每次拉起自己的 HUD 之前，扫一遍兄弟目录，凡是「确实是 RadarHUD」且「它归属的端口已经没人 listen」
+ *  的，SIGTERM 收掉。只杀证据齐全的（进程名 + 端口无人监听），不碰还活着的其他宿主。 */
+function reapOrphanHuds() {
+  let entries
+  try {
+    entries = readdirSync(HOSTS_DIR, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let reaped = 0
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const ownerPort = Number(entry.name)
+    const base = join(HOSTS_DIR, entry.name)
+    if (Number.isFinite(ownerPort) && ownerPort === STATE_PORT) continue
+    const handle = readPidFile(join(base, 'hud.pid'))
+    if (handle === undefined) continue
+    const { pid } = handle
+    if (!isRadarProcess(pid)) continue
+    if (Number.isFinite(ownerPort) && ownerPort > 0 && portListening(ownerPort)) continue
+    try {
+      process.kill(pid, 'SIGTERM')
+      reaped += 1
+      log(`host.hud.orphan_killed pid=${pid} port=${entry.name}`)
+    } catch {}
+    try {
+      rmSync(join(base, 'hud.pid'), { force: true })
+    } catch {}
+  }
+  return reaped
+}
+
 function ensureHud(port, control) {
   if (process.env.DSH_TASK_RADAR_HUD === '0') {
     if (control.disabledLogged !== true) {
@@ -4891,6 +4926,7 @@ function ensureHud(port, control) {
   }
   useHostState(port)
   writeUrlFile(port)
+  reapOrphanHuds()
   const existing = hudPid()
   if (hudAlive(existing)) return existing.pid
   if (existing !== undefined) stopHud(existing, 'stale-or-foreign')

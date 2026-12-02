@@ -4125,6 +4125,9 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
     private var detailFinalReloadPending = false
 
     private var pollTimer: Timer?
+    /// 0.9.24：宿主存活巡检（孤儿 HUD 自退，见 startHostWatch）。
+    private var hostWatchTimer: Timer?
+    private var hostGoneStrikes = 0
     private var hideTimer: Timer?
     private var collapseTimer: Timer?
     /// 展开态专用的指针巡检（4Hz）：不依赖 tracking area 的 mouseExited——
@@ -4759,7 +4762,56 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
 
+    /// 0.9.24（2026-12-02 用户：「两个胶囊这个问题出现很多次了」）：根治孤儿胶囊。
+    /// HUD 是 detached 进程：宿主退出或换端口后它不会跟着死，而新宿主只认自己的 hosts/<port>/hud.pid
+    /// —— 于是旧端口那个胶囊一直挂在屏上。这里让 HUD 自己盯着归属端口：连续 3 次（约 15s）
+    /// 连不上宿主就退出。端口能连上就清零，正常运行不受影响。
+    private func startHostWatch() {
+        hostWatchTimer?.invalidate()
+        guard ownerPort() != nil else { return }
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            self?.checkHostAlive()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hostWatchTimer = timer
+    }
+
+    private func checkHostAlive() {
+        guard let port = ownerPort() else { return }
+        if HUDController.portAcceptsConnection(port) {
+            hostGoneStrikes = 0
+            return
+        }
+        hostGoneStrikes += 1
+        log("host.gone.pending port=\(port) strikes=\(hostGoneStrikes)")
+        guard hostGoneStrikes >= 3 else { return }
+        log("host.gone port=\(port) strikes=\(hostGoneStrikes) -> exit")
+        cleanup()
+        exit(0)
+    }
+
+    /// 连一下 127.0.0.1:port；socket 建不出来时按「还活着」处理，宁可多留一轮也不误杀。
+    private static func portAcceptsConnection(_ port: Int) -> Bool {
+        guard port > 0, port < 65536 else { return true }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0 { return true }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var tv = timeval(tv_sec: 0, tv_usec: 300_000)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let result = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
+    }
+
     private func startPolling() {
+        startHostWatch()
         pollTimer?.invalidate()
         let timer = Timer(timeInterval: options.interval, repeats: true) { [weak self] _ in
             self?.fetchNow(reason: "timer")
