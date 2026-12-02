@@ -1,111 +1,92 @@
 # Agent Radar — 多 Agent 进度雷达
 
-一个本地雷达，把 **DSH / Claude Code / Codex / WorkBuddy** 的任务状态收进同一个视图：
-谁在跑、谁在等你批准、谁刚做完还没看。桌面胶囊 + 本地 HTTP，全部在本机，不联网。
+一个本地小胶囊，把几个 Agent 的进度收进同一个视图：**谁在跑、谁在等你批准、谁在等你回答、谁刚做完没看**。
+全部在本机 `127.0.0.1`，不联网、不上传。
 
-> 不是一个「DSH 插件」，而是**一份核心、两种交付**：
-> 用 DSH 就装插件；不装 DSH 也能用独立进程看 Claude Code / Codex / WorkBuddy。
+> 一份核心，两种交付：用 DSH 就装插件；不装 DSH 也能用独立进程看 Claude Code / Codex / DuMate / WorkBuddy。
 
-## 包含什么
+## 支持哪些 Agent
 
-**核心（唯一一份，两边共用）**
+| Agent | 怎么接进来 | 能看到 | 就地批准/回答 | 点击跳回 |
+| --- | --- | --- | --- | --- |
+| **DSH 桌面版** | DSH 插件（宿主内通道） | 运行 / 等批准 / 等回答 / 完成 / 失败 | ✅ 被 DSH 接管时可答 | ✅ 跳到对应会话 |
+| **Claude Code（CLI）** | `~/.claude/settings.json` hooks + 会话文件 | 运行 / 等批准 / 等回答 / 完成 | ❌ 只读，引导回 App | ✅ 打开 Claude Code |
+| **Codex（CLI 与 ChatGPT.app 桌面端）** | `~/.codex` 的 rollout + notify 链 | 运行 / 完成 / 失败 | ❌ 只读 | ✅ 打开 ChatGPT |
+| **DuMate（桌面端）** | 本地日志流 `AgtEvent.log` | 运行 / 等回答 / 完成 / 失败 | ❌ 只读（回 DuMate 里答） | ✅ 打开 DuMate |
+| **WorkBuddy（桌面版）** | 审计日志 `~/.workbuddy/audit-log` | 只报「命令待确认」；**没有完成态** | ❌ 只读 | ✅ 打开 WorkBuddy |
+| 豆包 / Comate | 暂未接入（fail-closed，永不显示假状态） | — | — | — |
 
-| 包 | 作用 |
-| --- | --- |
-| `packages/radar-core` | 统一事件模型 `eventModel 1.0.0`：归一化、去重、优先级、三家 agent 的解析器 |
-| `packages/radar-hud` | 桌面胶囊（原生 AppKit 二进制，随包分发，无需本机编译 Swift） |
+- **Claude 桌面端（Claude.app）目前不支持**：它的代码能力跑在本机虚拟机里，本地拿不到会话与 hooks 事件。正在按独立设计接入（设计 `gpt-6.2-sol`、实现 `DeepSeek-V4.1-Flash-内部`），完成后会标在表里。
+- 所有外部 Agent 都是**只读观察**：胶囊不会替你批准。能就地答的只有 DSH 自己被接管的那类提问；其余一律弹「回 X 里回答」，点一下直接跳过去。
 
-**交付 A：DSH 插件**（`pawsey0319-dsh-agent-suite-*.tgz`）
+## 安装（一行）
 
-| 成员 | 作用 |
-| --- | --- |
-| `@pawsey0319/dsh-task-radar` | 把核心事件画成胶囊；跳回会话、接管提问、清账 |
-| `@pawsey0319/dsh-agent-bridge` | 把 Codex / Claude Code / WorkBuddy 接成「外部 run」，带 `dsh-bridge` 命令行 |
-| `@pawsey0319/dsh-judge` | L1 验收判别层：契约 → 确定性检查 → LLM 裁决 → 通知门 |
-| `@pawsey0319/dsh-office-artifacts` | 扫描工作区里的 docx/xlsx/pptx/pdf，并在 Finder 中定位 |
-
-**交付 B：独立守护进程**（`agent-radar-*.tgz`）
-
-| 组成 | 作用 |
-| --- | --- |
-| `agent-radar` CLI | 安装器 / 守护进程 / doctor / 升级回滚，默认 dry-run |
-| 三家接入 | Claude Code hooks、Codex notify 链、WorkBuddy 审计日志 |
-| 本地 HTTP | `127.0.0.1:47821`，胶囊从它取数；也可以给别的工具当数据源 |
-
-## 安装
-
-两种方式，按你手边的工具选一个。
-
-### 方式一：终端一条命令
-
-**独立版（不依赖 DSH，看 Claude Code / Codex / WorkBuddy）**
+**独立版（不依赖 DSH）**
 
 ```bash
-curl -fL -o /tmp/agent-radar.tgz \
-  https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/agent-radar-1.0.1.tgz \
-&& rm -rf ~/.agent-radar/pkg && mkdir -p ~/.agent-radar/pkg \
-&& tar -xzf /tmp/agent-radar.tgz -C ~/.agent-radar/pkg --strip-components=1 \
-&& node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs doctor
+curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash
 ```
 
-装好后接上各家（**默认 dry-run，只打印要改什么**；确认无误再加 `--apply`）：
+它只做三件事：下载最新包到 `~/.agent-radar/pkg`、打印版本、跑只读体检（`doctor` 11 项）。**不写任何配置**。
+看完体检想真的接进去（hooks / notify 会先备份、失败回滚）：
 
 ```bash
-AR="node $HOME/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs"
-$AR install --all            # 先看计划：要写哪些 hook / notify
-$AR install --all --apply    # 真写入（写前备份，失败回滚）
-$AR start                    # 起守护进程 + 胶囊
-$AR doctor                   # 11 项只读体检
+curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash -s -- --apply
 ```
 
 **DSH 插件**
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash -s -- --plugin
+```
+
+或者直接在 DSH 会话里说一句：
+
+```text
 plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/pawsey0319-dsh-agent-suite-0.9.22.tgz
 ```
 
-装完重启 DSH，再跑 `bash scripts/smoke.sh`（期望五项全 ✅）。
-
-### 方式二：在 agent 里用自然语言装
-
-把下面这段原样丢给 **Claude Code / Codex / DSH** 任意一个，它会自己完成下载、校验、安装，并在写入任何配置前先给你看计划：
+**让其他 Agent 帮你装**（Claude Code / Codex / DSH 都能照做）——把下面这段原样发给它：
 
 ```text
-帮我装一下 agent-radar（多 agent 进度雷达），按下面步骤来，每一步做完告诉我结果：
-
-1. 下载 https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/agent-radar-1.0.1.tgz
-   到 /tmp/agent-radar.tgz，解到 ~/.agent-radar/pkg（tar --strip-components=1，先清空旧目录）。
-2. 用 `node ~/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs --version` 确认版本是 1.0.1。
-3. 跑 `... install --all`（只有 dry-run，先别写），把计划贴给我看。
-4. 我确认后你再跑 `... install --all --apply`，然后 `... start`、`... doctor`。
-5. 任何一步失败就停下，把命令和报错原样贴出来，不要自己改配置绕过去。
-
-注意：写入 ~/.claude/settings.json 或 ~/.codex/config.toml 前必须有备份；不要把 token 之类的内容打印出来。
+帮我装 agent-radar（多 agent 进度雷达）：跑
+curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash
+把 doctor 输出贴给我；我同意后你再跑同样的命令并加 -s -- --apply。
+写 hooks/notify 前必须先备份，失败就停并回滚，不要打印任何 token。
 ```
 
-如果你用的是 DSH，也可以直接说「装这个 bundle：<上面 A 包的 release 链接>」，剩下的交给插件管理器。
+## 装完怎么用
 
-## 胶囊怎么用
+```bash
+AR="node $HOME/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs"
+$AR install --all          # 先看计划（dry-run，不动文件）
+$AR install --all --apply  # 真写入（写前备份）
+$AR start                  # 起守护进程 + 胶囊
+$AR doctor                 # 随时体检
+$AR stop                   # 停止（顺带收掉胶囊；0.9.23+ 胶囊也会在宿主消失后自退）
+```
 
-- **悬停**展开任务列表，**双击**回到 DSH（独立版双击打开对应 App）；
-- 圆球颜色：**红** = 有任务等你批准，**绿** = 有任务完成未看；
-- 点 **待批准** 行：可回执的（DSH 桥）直接批准/拒绝；只读来源（WorkBuddy）显示「回 WorkBuddy 里处理」并打开该 App；
-- 点 **完成** 行 → 跳回那段对话 / 打开对应 App；
-- 点 **进行中** 行 → 进度（已运行时长、最近活动、下一步）；点 **产物** 行 → Finder 定位；
-- 进了详情/审批/事件流后，**鼠标移开约 1.2 秒自动收回**胶囊。
+## 组成
 
-## 前置条件
+| 包 | 作用 |
+| --- | --- |
+| `packages/radar-core` | 统一事件模型 `eventModel 1.0.0`：归一化、去重、优先级、各家解析器 |
+| `packages/radar-hud` | 桌面胶囊（原生 AppKit 二进制，随包分发，无需本机编译） |
+| `packages/agent-radar` | 独立版：`agent-radar` CLI（安装/守护/体检/升级回滚）+ 本地 HTTP `127.0.0.1:47821` |
+| 交付 A | DSH 插件 `@pawsey0319/dsh-task-radar` / `dsh-agent-bridge` / `dsh-judge` / `dsh-office-artifacts` |
 
-- macOS **arm64**（胶囊是原生 AppKit 二进制，已随包分发）
-- Node.js ≥ 18（独立版与安装器）
-- 可选：DSH 桌面版、Claude Code CLI、Codex CLI、WorkBuddy.app
-- 聚合 API：读 `~/.dsh/profiles/desktop/cordis.patch.yml` 里 `llm-pi-ai` 的第一个 provider，插件不另存配置
+## 边界与已知限制
 
-## 文档
+- **只读**：外部 Agent 的批准/回答不会被代做，胶囊只负责告诉你、并把你送回去。唯一例外是 DSH 自己接管后的提问。
+- **WorkBuddy 没有完成态**：它的审计日志只记安全决策，不记任务开始/结束，所以只会在「命令待确认」时出声。
+- **DuMate 需要 App 开着**：读的是它正在写的日志，App 关掉就没有新事件。
+- **安全**：HTTP 只监听回环地址，跨站请求（`Sec-Fetch-Site: cross-site`）与非本机 `Host`（防 DNS rebinding）一律 403。
+- **卸载**：`node "$AR" uninstall --all --apply` 会逐字节还原改过的配置（`~/.claude/settings.json`、`~/.codex/config.toml`）。
 
-- [发布说明](docs/RELEASE.md)：包清单、安装/卸载、验收标准、已知限制
-- [开发笔记](docs/DEV.md)：宿主插件纪律、数据契约、踩过的坑
+## 常见问题
 
-## License
+- **胶囊没了**：先看守护进程是否在跑 `node "$AR" doctor`（K-10）；`$AR start` 起回来。
+- **出现两个胶囊**：旧版高概率残留（宿主退出后胶囊没退）。0.9.23 起胶囊会盯住自己的宿主，宿主消失约 15 秒后自己退出；升级后跑一次 `$AR stop` 清掉老进程即可。
+- **Codex 显示运行但已经结束**：需要新版 adapter（0.9.11 起识别 `task_complete` 等终止事件，并用「10 分钟无进展 / 进程已退出」兜底）。
 
-MIT
+PRD 与设计记录：`docs/PRD.md`（R18）、`docs/specs/`；发布流程见 `docs/RELEASE.md`。
