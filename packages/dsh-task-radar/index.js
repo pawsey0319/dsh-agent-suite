@@ -4632,14 +4632,37 @@ function radarRoute(ctx) {
       // 先试深链（能把 DuMate 拉到前台、带上会话上下文），失败再退回 open -a。
       const OPEN_AGENT_DEEP_LINKS = {
         dumate: (value) => (value === '' ? 'dumate://' : `dumate://session/${encodeURIComponent(value)}`),
+        // R8b：Claude 桌面端的会话在 UI 里叫 `local_<agent-session-uuid>`，深链
+        // `claude://code/continue?session=local_<uuid>` 能直接落到那一个会话（实测打开后该会话被标记已读）。
+        // 雷达行只知道 8 位目录名，全 uuid 要从 `local_<uuid>.json` 文件名取回来；
+        // 取不到就返回 null，让调用方退回 open -a（打开 App 但不定位会话，至少不假称成功）。
+        claude: (value) => {
+          const matched = /^claude:desktop:([^:]+):([0-9a-f]{8,})$/i.exec(value)
+          if (matched === null) return null
+          const [, account, short] = matched
+          const dir = join(DESKTOP_ROOT, account, '00000000')
+          try {
+            for (const name of readdirSync(dir)) {
+              if (!name.startsWith(`local_${short.toLowerCase()}-`) || !name.endsWith('.json')) continue
+              const raw = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+              if (typeof raw?.sessionId === 'string' && raw.sessionId.startsWith('local_')) {
+                return `claude://code/continue?session=${encodeURIComponent(raw.sessionId)}`
+              }
+            }
+          } catch {}
+          return null
+        },
       }
       const deepLink = OPEN_AGENT_DEEP_LINKS[agent]
       if (!dryRun && deepLink !== undefined) {
-        try {
-          execFileSync('open', [deepLink(ref)], { timeout: 2000, stdio: 'ignore' })
-          opened = true
-          app = 'deep-link'
-        } catch {}
+        const target = deepLink(ref)
+        if (typeof target === 'string' && target !== '') {
+          try {
+            execFileSync('open', [target], { timeout: 2000, stdio: 'ignore' })
+            opened = true
+            app = 'deep-link'
+          } catch {}
+        }
       }
       for (const name of dryRun || opened ? [] : candidates) {
         try {

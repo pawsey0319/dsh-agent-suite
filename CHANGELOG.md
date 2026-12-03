@@ -1,5 +1,14 @@
 # 变更记录（CHANGELOG）
 
+## 0.9.25 — 2026-12-03
+
+- 修：**Claude 桌面端的行被点击后只打开 App，不定位到那一条会话**。改为用会话深链
+  `claude://code/continue?session=local_<uuid>` 直接落到该会话；uuid 从
+  `…/local-agent-mode-sessions/<account>/00000000/local_<uuid>.json` 的文件名解析。
+  解析不到时退回 `open -a Claude`，日志里 `app=deep-link` / `app=open-app` 可区分，不假称已定位。
+- 日志：`row activate agent=claude ref=claude:desktop:<account>:<short> result=ok app=deep-link`
+- 回归：`t43-checks` 95/95（新增 ANS-9，负向对照改回 `app=open-app` 即 FAIL）。
+
 ## 0.9.24 — 2026-12-03
 
 - 新增：**Claude 桌面端（Claude.app / Cowork）接入**。不再只认 `~/.claude` 的 hooks：桌面会话写在 `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/<account>/00000000/<session>/audit.jsonl`，现在只读解析它就能看到「运行中 / 等批准 / 等回答 / 完成 / 失败」五态，不依赖 hooks 是否触达桌面端。支持 `DSH 插件`与独立 `agent-radar` 两种宿主，状态机只有一份（`packages/radar-core/src/desktop.js`）。
