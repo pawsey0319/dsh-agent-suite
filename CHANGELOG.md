@@ -1,3 +1,15 @@
+## 0.9.26 — 2026-12-03
+
+- 修（0.9.25 的更正）：**Claude 桌面端点击仍然不落到会话**。上一版用的
+  `claude://code/continue?session=local_<uuid>` 在这个 3P 构建里**永远被丢弃**——
+  `~/Library/Logs/Claude-3p/main.log` 每次都写
+  `claudeURLHandler: code entry deep link ignored (entry points off)`（code 入口整体关闭）。
+  改为 cowork 路由 `claude://claude.ai/cowork/<sessionId>`（app.asar 里 `fd.Cowork → aja()`
+  按路径直接导航），并用 `open -a Claude <url>` 同时把 App 拉到前台。
+- 证据：深链前后 OCR 窗口标题从「学习App文件记忆导出」变为「运行10秒」；
+  `main.log` 出现为该会话 `Merging N buffered message(s)`。
+- 回归：`t43-checks` 95/95；ANS-9 断言改为 cowork 形态 + 禁止 `code/continue`，负向对照（改回 code 深链）94/95 FAIL。
+
 # 变更记录（CHANGELOG）
 
 ## 0.9.25 — 2026-12-03

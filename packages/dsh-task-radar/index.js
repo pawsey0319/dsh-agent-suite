@@ -4632,9 +4632,15 @@ function radarRoute(ctx) {
       // 先试深链（能把 DuMate 拉到前台、带上会话上下文），失败再退回 open -a。
       const OPEN_AGENT_DEEP_LINKS = {
         dumate: (value) => (value === '' ? 'dumate://' : `dumate://session/${encodeURIComponent(value)}`),
-        // R8b：Claude 桌面端的会话在 UI 里叫 `local_<agent-session-uuid>`，深链
-        // `claude://code/continue?session=local_<uuid>` 能直接落到那一个会话（实测打开后该会话被标记已读）。
-        // 雷达行只知道 8 位目录名，全 uuid 要从 `local_<uuid>.json` 文件名取回来；
+        // R8c（2026-12-03 真机纠正）：Claude 桌面端的会话在 UI 里叫 `local_<agent-session-uuid>`。
+        // 曾经用 `claude://code/continue?session=...`——实测**永远不生效**：
+        // `~/Library/Logs/Claude-3p/main.log` 每次都是
+        // `claudeURLHandler: code entry deep link ignored (entry points off)`，
+        // 这个 3P 构建把 code 入口整个关掉了，URL 收到了也不导航。
+        // 真正能定位会话的是 cowork 路由：`claude://claude.ai/cowork/<sessionId>`
+        // （app.asar 里 `case fd.Cowork -> aja()` 直接按路径导航；实测 OCR 窗口标题
+        // 从「学习App文件记忆导出」切到「运行10秒」）。
+        // 雷达行只知道 8 位目录名，全 uuid 要从 `local_<uuid>.json` 的 `sessionId` 取回来；
         // 取不到就返回 null，让调用方退回 open -a（打开 App 但不定位会话，至少不假称成功）。
         claude: (value) => {
           const matched = /^claude:desktop:([^:]+):([0-9a-f]{8,})$/i.exec(value)
@@ -4646,7 +4652,7 @@ function radarRoute(ctx) {
               if (!name.startsWith(`local_${short.toLowerCase()}-`) || !name.endsWith('.json')) continue
               const raw = JSON.parse(readFileSync(join(dir, name), 'utf8'))
               if (typeof raw?.sessionId === 'string' && raw.sessionId.startsWith('local_')) {
-                return `claude://code/continue?session=${encodeURIComponent(raw.sessionId)}`
+                return `claude://claude.ai/cowork/${encodeURIComponent(raw.sessionId)}`
               }
             }
           } catch {}
@@ -4657,8 +4663,11 @@ function radarRoute(ctx) {
       if (!dryRun && deepLink !== undefined) {
         const target = deepLink(ref)
         if (typeof target === 'string' && target !== '') {
+          // 用 `open -a <App> <url>` 而不是裸 `open <url>`：换了桌面的用户经常
+          // 看不见「App 在后台悄悄切了会话」，看起来就像点击没反应。
           try {
-            execFileSync('open', [target], { timeout: 2000, stdio: 'ignore' })
+            const appName = agent === 'claude' ? 'Claude' : agent === 'dumate' ? 'DuMate' : null
+            execFileSync('open', appName === null ? [target] : ['-a', appName, target], { timeout: 2000, stdio: 'ignore' })
             opened = true
             app = 'deep-link'
           } catch {}
