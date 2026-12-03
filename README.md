@@ -12,11 +12,12 @@
 | **DSH 桌面版** | DSH 插件（宿主内通道） | 运行 / 等批准 / 等回答 / 完成 / 失败 | ✅ 被 DSH 接管时可答 | ✅ 跳到对应会话 |
 | **Claude Code（CLI）** | `~/.claude/settings.json` hooks + 会话文件 | 运行 / 等批准 / 等回答 / 完成 | ❌ 只读，引导回 App | ✅ 打开 Claude Code |
 | **Codex（CLI 与 ChatGPT.app 桌面端）** | `~/.codex` 的 rollout + notify 链 | 运行 / 完成 / 失败 | ❌ 只读 | ✅ 打开 ChatGPT |
+| **Claude 桌面端（Claude.app）** | 只读 `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/…/audit.jsonl`（不写任何配置、不依赖 hooks） | 运行 / 等批准 / 等回答 / 完成 / 失败（App 中途退出时标「结果未确认」） | ❌ 只读 | ✅ 跳到那一条会话 |
 | **DuMate（桌面端）** | 本地日志流 `AgtEvent.log` | 运行 / 等回答 / 完成 / 失败 | ❌ 只读（回 DuMate 里答） | ✅ 打开 DuMate |
 | **WorkBuddy（桌面版）** | 审计日志 `~/.workbuddy/audit-log` | 只报「命令待确认」；**没有完成态** | ❌ 只读 | ✅ 打开 WorkBuddy |
 | 豆包 / Comate | 暂未接入（fail-closed，永不显示假状态） | — | — | — |
 
-- **Claude 桌面端（Claude.app）目前不支持**：它的代码能力跑在本机虚拟机里，本地拿不到会话与 hooks 事件。正在按独立设计接入（设计 `gpt-6.2-sol`、实现 `DeepSeek-V4.1-Flash-内部`），完成后会标在表里。
+- **Claude 桌面端是只读接入**：它的代码跑在本机虚拟机里，但会话状态会写进 `audit.jsonl`，所以不装 hooks 也能看到五态。代价是两件事做不到——不能替你在胶囊里批准，也拿不到「用哪个模型」之类的会话细节；点行只跳到那一条会话，不在桌面端里操作。**已知限制**：同一任务同时走 CLI 与桌面端时，靠 `session_id` 与 hook 的 `session_id` 对齐，实测样本一致，但没有跨端可验证的同身份字段，属未证假设。
 - 所有外部 Agent 都是**只读观察**：胶囊不会替你批准。能就地答的只有 DSH 自己被接管的那类提问；其余一律弹「回 X 里回答」，点一下直接跳过去。
 
 ## 安装（一行）
