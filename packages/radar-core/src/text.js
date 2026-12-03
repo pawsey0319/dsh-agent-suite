@@ -57,6 +57,29 @@ export function humanText(raw) {
   return uslice(trimmed.split('\n')[0], 200)
 }
 
+/**
+ * 控制字符清洗（R5 / spec §2.3「展示前过滤控制字符」）。
+ *
+ * audit 行里的问题正文、命令摘要来自被审计进程，可能带 \u0000、ESC 序列、BEL 等。
+ * 直接透传到 title/detail 会破坏 HUD 的文本渲染，也会把转义序列带给任何日志消费者。
+ * 这里只在「展示前」清一遍：C0/C1 与 DEL 丢弃，制表/换行折成单个空格，连续空格压一个。
+ * 保留可读文本，不做其它改写。
+ */
+export function stripControl(text) {
+  if (typeof text !== 'string' || text === '') return text
+  // 光剥 ESC 会把 `ESC[1m` 剩成 `[1m`——那是半个转义序列，比原样更糟。
+  // 先整段吃掉 ANSI 转义（CSI / OSC / 两字节序列），再逐码点清剩下的控制字符。
+  let out = ''
+  const source = text.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007\u001b]*(\u0007|\u001b\\)?/g, '').replace(/\u001b[@-Z\\-_]/g, '')
+  for (const char of source) {
+    const code = char.codePointAt(0)
+    if (code === 0x09 || code === 0x0a || code === 0x0d) { out += ' '; continue }
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue
+    out += char
+  }
+  return out.replace(/ {2,}/g, ' ').trim()
+}
+
 /** 各种时间字段（毫秒 / 秒 / ISO 串）归一到毫秒；全给不出就是 0。 */
 export function eventTimeMs(ms, seconds, fallback) {
   const millis = Number(ms)

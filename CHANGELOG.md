@@ -1,5 +1,14 @@
 # 变更记录（CHANGELOG）
 
+## 0.9.24 — 2026-12-03
+
+- 新增：**Claude 桌面端（Claude.app / Cowork）接入**。不再只认 `~/.claude` 的 hooks：桌面会话写在 `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/<account>/00000000/<session>/audit.jsonl`，现在只读解析它就能看到「运行中 / 等批准 / 等回答 / 完成 / 失败」五态，不依赖 hooks 是否触达桌面端。支持 `DSH 插件`与独立 `agent-radar` 两种宿主，状态机只有一份（`packages/radar-core/src/desktop.js`）。
+- 改：**终态权威是 audit，不是 hook**。同一个会话里 hook 的 Stop/StopFailure 只在「audit 还没有终态」时成立；audit 一旦落终态就覆盖，`detail` 与失败原因以 audit 原文为准（例：`API Error: 403 …` 不会被改写成「会话被中断」）。同秒撞键按「内容指纹」补发，仍是同一行。
+- 改：**等待态可见 24 小时，从首次入库起算**。心跳/续发不得延长寿命；到点先撤回已发布行再停止，不再出现「守护进程里活 48 小时、冷启动 25 小时就消失」两种口径不一致。
+- 改：**Claude hook 与桌面会话按身份合并**（一会话一行）。真实数据里 audit 的 `session_id` 与 hook 的 `sid` 可关联时合并；无关联证据时不猜、保留诊断字段。
+- 组件版本：`dsh-task-radar` **0.7.9**、`radar-core` **1.0.0**、`radar-hud` `561204676b957865`、`agent-radar` **1.0.1**。
+- 验证：`docs/verify/t43-repro/t43-checks.mjs` **94/94**；`packages/radar-core/test` 25/25；`packages/agent-radar/test` 104/104（含桌面 30 例）；24 小时长跑双侧 1441 轮逐档一致；`~/.claude/settings.json` 字节未变。
+- 已知限制：真机上「audit `session_id` == CLI hook `sid`」尚无跨端样本（真实库只有 audit 单侧），同任务合并按夹具验证；不计为已证。
 整合包 `@pawsey0319/dsh-agent-suite`。逐条对应可验证的行为与证据位置，不写「优化体验」这类无法核对的话。
 
 ## 0.9.22 — 2026-12-01
@@ -8,7 +17,7 @@
 - 改：**独立包 `agent-radar` 升到 1.0.1**（本包 `packages/` 侧同步）。相对 1.0.0 的唯一行为变更是 L-2：WorkBuddy 无预览的待批条目在标题后追加 `#<pairKey 短哈希>`，同一次会话里两条「等待批准」不再长得一模一样。协议（HTTP 路由、事件字段、`EVENT_MODEL_VERSION`）不变，1.0.0 的宿主无需跟着升。
 - 修：**WorkBuddy 待批标题不可区分**（L-2）。`~/.workbuddy/audit-log` 的待批准记录没有可读摘要时，旧标题一律是「等待批准」，两条并列就得逐条点开才知道是哪条。现在取记录 `pairKey` 的 `sha256` 前 4 位拼成 `#a1b2`，同一记录稳定、不同记录可区分；有预览文本时仍然优先用预览。
 - 改：`packages/agent-radar/README.md` 进包。解包后 `package/packages/agent-radar/README.md` 就在，用户不必回仓库翻文档。
-- 组件版本：`dsh-task-radar` **0.7.7**、`radar-core` **1.0.0**、`radar-hud` `b3497adf4bc099b7`、`agent-radar` **1.0.1**。
+- 组件版本：`dsh-task-radar` **0.7.7**、`radar-core` **1.0.0**、`radar-hud` `561204676b957865`、`agent-radar` **1.0.1**。
 - 验证：`docs/verify/t43-repro/t43-checks.mjs` **94/94**；`packages/radar-core/test` 25/25；`packages/agent-radar/test` 78/78；`--gate dual` **17 通过 / 0 失败 / 0 警告**。
 
 ## 0.9.21 — 2026-12-01

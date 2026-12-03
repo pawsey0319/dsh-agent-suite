@@ -103,6 +103,9 @@ export function createNormalizer({ log, noteAdapterReject, legacySeen, unknownKi
     // t53：降级/终止原因（task-complete / task-failed / aborted / process-exited / stale-no-progress）。
     // 它决定了行文案与日志，不能让所有失败都写成同一个 `adapter-failed`。
     reason: typeof raw.reason === 'string' && raw.reason !== '' ? uslice(raw.reason, 40) : undefined,
+    // R7：展示名必须在归一化这一步就活下来。之前它只活在 adapter 的原始事件里，
+    // 归一化后丢掉，导致 question/done/running 三态在 feed 里退化成裸 agent 名。
+    agentLabel: typeof raw.agentLabel === 'string' && raw.agentLabel !== '' ? uslice(raw.agentLabel, 40) : undefined,
     completeness,
     toastOnly: raw.toastOnly === true,
   }
@@ -141,6 +144,9 @@ export function adapterItem(event) {
     sessionRef: event.sessionRef,
     // t52：点击时要用它「复制问题 ID」；没有就是 undefined（不画空占位）。
     questionRef: event.questionRef,
+    // R7：展示名跟着行一起走。之前只有 needs-approval 分支给，question/done/running 三态
+    // 在 feed 里会退化成裸 agent 名（`claude`），桌面端行因此看不出「这是 Claude 桌面端」。
+    agentLabel: String(event.agentLabel ?? event.agent ?? ''),
     // t53：终态原因（task-complete / task-failed / aborted / process-exited / stale-no-progress）。
     // done 行也要带——「这条为什么算完成」同样需要可复盘。
     reason: event.reason,
@@ -179,7 +185,6 @@ export function adapterItem(event) {
       // 没有可回执的审批对象）。HUD 据此不画批准/拒绝，只画「回 <Agent> 里处理」，
       // 否则用户点批准必然落到「没拿到回执通道」。
       decideChannel: typeof event.approvalId === 'string' && event.approvalId !== '' ? 'host' : 'jump',
-      agentLabel: String(event.agentLabel ?? event.agent ?? ''),
       dedupKey: `${id}#needs-approval`,
     }
   }
