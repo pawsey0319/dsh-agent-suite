@@ -12,6 +12,7 @@
 // 只读文件，不改任何东西；解析失败一律返回 null（未知），由调用方决定怎么兜底。
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -112,6 +113,7 @@ export function createSessionOriginResolver(options = {}) {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const now = typeof options.now === 'function' ? options.now : Date.now
   const cache = new Map() // id -> { verdict, at, size, mtimeMs }
+  const pending = new Set() // 正在后台读的 id，避免重复排队
   let index = null
   let indexAt = 0
 
@@ -148,48 +150,79 @@ export function createSessionOriginResolver(options = {}) {
     if (index === null || now() - indexAt > INDEX_TTL_MS) buildIndex()
     const hit = index?.get(id)
     if (hit) return hit
-    // 新会话可能是索引建好之后才出现的：重扫一次再放弃
     buildIndex()
     return index?.get(id) ?? null
   }
 
-  /** @returns {'user' | 'programmatic' | null} null = 查不到（未知） */
+  /**
+   * 只读缓存，不做任何磁盘 IO——雷达每 1s 的构建路径必须保持这个性质
+   * （第一版同步读 900KB 会话把一次构建拖到 4122ms，超预算 800ms 五倍）。
+   */
   function verdict(id) {
     const key = String(id ?? '')
     if (!key) return null
+    return cache.get(key)?.verdict ?? null
+  }
+
+  function schedule(id) {
+    const key = String(id)
+    if (pending.has(key)) return
     const cached = cache.get(key)
-    if (cached && (cached.verdict === 'user' || now() - cached.at < RECHECK_MS)) return cached.verdict
-    const file = lookup(key)
-    if (!file) {
-      cache.set(key, { verdict: null, at: now(), size: -1, mtimeMs: 0 })
-      return null
-    }
-    let size = -1
-    let mtimeMs = 0
-    try {
-      const stat = statSync(file)
-      size = stat.size
-      mtimeMs = stat.mtimeMs
-    } catch {
-      return cached?.verdict ?? null
-    }
-    if (cached && cached.verdict === 'programmatic' && cached.size === size && cached.mtimeMs === mtimeMs) {
-      cache.set(key, { ...cached, at: now() })
-      return 'programmatic'
-    }
-    const next = classifySessionFile(file, { maxBytes })
-    cache.set(key, { verdict: next, at: now(), size, mtimeMs })
-    if (next === 'programmatic' || next === 'user') {
-      log(`session origin id=${key} verdict=${next} bytes=${size}`)
-    }
-    return next
+    if (cached && (cached.verdict === 'user' || cached.verdict === 'programmatic') && now() - cached.at < RECHECK_MS) return
+    pending.add(key)
+    setImmediate(async () => {
+      try {
+        const file = lookup(key)
+        if (!file) {
+          cache.set(key, { verdict: null, at: now(), size: -1, mtimeMs: 0 })
+          return
+        }
+        let size = -1
+        let mtimeMs = 0
+        try {
+          const stat = statSync(file)
+          size = stat.size
+          mtimeMs = stat.mtimeMs
+        } catch {
+          return
+        }
+        if (cached && cached.verdict === 'programmatic' && cached.size === size && cached.mtimeMs === mtimeMs) {
+          cache.set(key, { ...cached, at: now() })
+          return
+        }
+        const cap = Math.min(size, maxBytes)
+        const buffer = await readFile(file)
+        const slice = buffer.length > cap ? buffer.subarray(0, cap) : buffer
+        const next = slice.length === 0 ? 'unknown' : classifySessionBuffer(slice, slice.length >= size)
+        cache.set(key, { verdict: next, at: now(), size, mtimeMs })
+        if (next === 'programmatic' || next === 'user') {
+          log(`session origin id=${key} verdict=${next} bytes=${size}`)
+        }
+      } catch (error) {
+        log(`session origin failed id=${key} ${error?.message ?? error}`)
+      } finally {
+        pending.delete(key)
+      }
+    })
+  }
+
+  /** 给一批会话 id 排后台判定；同一 id 在途/刚判过就跳过。 */
+  function warm(ids) {
+    for (const id of ids ?? []) schedule(id)
   }
 
   return {
     verdict,
+    warm,
+    /** 测试用：同步判定一次（会阻塞，别在轮询路径里用） */
+    probe(id) {
+      const file = lookup(String(id))
+      return file === null ? null : classifySessionFile(file, { maxBytes })
+    },
     /** 测试用：清空缓存与索引 */
     reset() {
       cache.clear()
+      pending.clear()
       index = null
       indexAt = 0
     },
