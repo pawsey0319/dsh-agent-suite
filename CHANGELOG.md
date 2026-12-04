@@ -1,3 +1,13 @@
+## 0.9.32 — 2026-12-04
+
+- 修正 0.9.31 的误藏：旧版本会话里，人真实输入的那条 `user/message` 不带 `source.kind="user"`
+  （实测 `9f0ce89e…`「继续：PC外设×DuMate解决方案」，7 条 user/message 全是 task-ledger/agent-instructions/
+  runtime-context/skill-catalog/time-context/dsh-mnemon），按「只认 kind=user」会把它当插件会话藏掉。
+- 现在三分类：`user`（有 kind=user 的消息 → 永不隐藏）/ `empty`（整份没有一条 user/message → 插件建壳派活，
+  隐藏 `no-user-input`）/ `injected-only`（有消息但全是注入 → **保持可见**，交回退路判）。
+  宁可多显示一行，也不隐藏人的会话。
+- 单测 7/7、守卫 98/98 不变；雷达构建仍只读缓存（实测 154–207ms）。
+
 ## 0.9.31 — 2026-12-04
 
 - 修复 0.9.30 的性能回归：来源判定原来在雷达构建路径里同步读会话文件，实测一次构建 **4122ms**
