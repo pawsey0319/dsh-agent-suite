@@ -1,3 +1,12 @@
+## 0.9.33 — 2026-12-04
+
+- 修复（用户现场）：点 Codex 胶囊里的会话没有反应。根因是 `OPEN_AGENT_APPS.codex` 为空数组、
+  深链表里也没有 codex 项，于是 `opened` 恒假、只弹「无法跳转」。Codex 桌面端就是 ChatGPT.app
+  （Info.plist 注册 `codex` scheme，asar 里 `codex://threads/<threadId>` 即打开某条线程），
+  现在由 rollout ref 末尾的 thread uuid 组成 `codex://threads/<uuid>`，用 `open -a ChatGPT` 打开；
+  取不到 uuid 仍退回 `open -a ChatGPT`（开 App、不假称定位到会话）。
+- 守卫：新增 CODEX-1（99/99）。
+
 ## 0.9.32 — 2026-12-04
 
 - 修正 0.9.31 的误藏：旧版本会话里，人真实输入的那条 `user/message` 不带 `source.kind="user"`

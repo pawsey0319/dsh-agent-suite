@@ -1701,6 +1701,23 @@ let adapterSettled = 0
 const adapterFault = new Map()
 /** 文件类 adapter 的读取偏移：path -> { offset, ino }，避免每 2s 重读整个日志 */
 const adapterOffsets = new Map()
+/**
+ * Codex 行 → ChatGPT.app 的会话深链。
+ *
+ * ChatGPT.app 注册了 `codex` URL scheme（Info.plist CFBundleURLSchemes=[codex]），
+ * 其 app.asar 里 `new URL(`codex://threads/${codex_thread_id ?? 'new'}`)` 就是「打开某条线程」，
+ * 本地线程不需要 hostId。我们行上的 `sessionRef` 形如
+ * `2026-12-04T18-06-44-01a24085-4191-7dc3-b470-07042edcb4c6`（rollout 文件名去掉
+ * `rollout-` 前缀与 `.jsonl` 后缀），末尾那段 uuid 正是 thread id。
+ * 取不到 uuid 就返回 null，让调用方退回 `open -a ChatGPT`（开 App、不假称定位到会话）。
+ */
+export function codexDeepLinkFor(sessionRef) {
+  const value = String(sessionRef ?? '')
+  const matched = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu.exec(value)
+  if (matched === null) return null
+  return `codex://threads/${matched[1]}`
+}
+
 /** 数据源条的固定顺序（spec §3.2-b：dsh → codex → claude → 其它按字母序，不按健康度跳） */
 const ADAPTER_ORDER = ['dsh', 'codex', 'claude']
 
@@ -4693,7 +4710,9 @@ function radarRoute(ctx) {
         doubao: ['Doubao', '豆包'],
         // R8：桌面端只读行点击后必须走这里回 App，否则 HUD 只拿到 400 unsupported。
         claude: ['/Applications/Claude.app', 'Claude'],
-        codex: [],
+        // Codex 桌面端就是 ChatGPT.app（自带 codex CLI，共用 ~/.codex）。点行应当
+        // 定位到那条线程，而不是「什么都不做」。
+        codex: ['ChatGPT', '/Applications/ChatGPT.app'],
         comate: [],
       }
       const candidates = OPEN_AGENT_APPS[agent]
@@ -4712,6 +4731,7 @@ function radarRoute(ctx) {
       // 先试深链（能把 DuMate 拉到前台、带上会话上下文），失败再退回 open -a。
       const OPEN_AGENT_DEEP_LINKS = {
         dumate: (value) => (value === '' ? 'dumate://' : `dumate://session/${encodeURIComponent(value)}`),
+        codex: (value) => codexDeepLinkFor(value),
         // R8c（2026-12-03 真机纠正）：Claude 桌面端的会话在 UI 里叫 `local_<agent-session-uuid>`。
         // 曾经用 `claude://code/continue?session=...`——实测**永远不生效**：
         // `~/Library/Logs/Claude-3p/main.log` 每次都是
@@ -4746,7 +4766,8 @@ function radarRoute(ctx) {
           // 用 `open -a <App> <url>` 而不是裸 `open <url>`：换了桌面的用户经常
           // 看不见「App 在后台悄悄切了会话」，看起来就像点击没反应。
           try {
-            const appName = agent === 'claude' ? 'Claude' : agent === 'dumate' ? 'DuMate' : null
+            const appName =
+              agent === 'claude' ? 'Claude' : agent === 'dumate' ? 'DuMate' : agent === 'codex' ? 'ChatGPT' : null
             execFileSync('open', appName === null ? [target] : ['-a', appName, target], { timeout: 2000, stdio: 'ignore' })
             opened = true
             app = 'deep-link'
