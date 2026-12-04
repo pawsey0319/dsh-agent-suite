@@ -767,6 +767,25 @@ function childSessionIds(ctx) {
   return ids
 }
 
+// 插件自建的后台会话（mnemon 的空闲回顾等）不是用户任务：它们由插件自己起、跑完归档，
+// 出现在胶囊里只会被当成「有个任务在跑」或「多了个莫名其妙的完成项」。按 id 前缀 +
+// 固定标题双重识别（标题前缀是英文常量，id 前缀才是硬事实，两者任一命中即隐藏）。
+const HOUSEKEEPING_SESSION_ID = /^mnemon-(?:review|review-owner|task|run)-v1-[0-9a-f-]{36}$/u
+const HOUSEKEEPING_SESSION_TITLE = /^Mnemon · /u
+const housekeepingHidden = new Set()
+
+function isHousekeepingSession(id, title) {
+  const key = String(id ?? '')
+  if (HOUSEKEEPING_SESSION_ID.test(key) || HOUSEKEEPING_SESSION_TITLE.test(String(title ?? ''))) {
+    if (key && !housekeepingHidden.has(key)) {
+      housekeepingHidden.add(key)
+      log(`session hide housekeeping id=${key}`)
+    }
+    return true
+  }
+  return false
+}
+
 let diagDone = false
 
 /** One-shot shape probe so the fallback path can be fixed with facts instead of guesses. */
@@ -860,7 +879,10 @@ async function sessionItems(ctx) {
             : null,
         }
       }
-      const described = rows.map(describe).filter((row) => row.id !== '')
+      const described = rows
+        .map(describe)
+        .filter((row) => row.id !== '')
+        .filter((row) => !isHousekeepingSession(row.id, row.title))
       const byId = new Map(described.map((row) => [row.id, row]))
       // 子会话按父会话归档：胶囊里**只出现父会话**，子会话挂到父会话下面（点开才看得到）。
       const childrenOf = new Map()
@@ -1021,6 +1043,7 @@ async function sessionItems(ctx) {
     try {
       running = agents?.get?.(session.id)?.status === 'running'
     } catch {}
+    if (isHousekeepingSession(session?.id, title)) continue
     const header = session?.header ?? {}
     entries.push({
       id: String(session?.id ?? ''),

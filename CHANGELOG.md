@@ -1,3 +1,12 @@
+## 0.9.28 — 2026-12-04
+
+- 修复：胶囊里反复出现「Mnemon · Idle review」。那是 `dsh-mnemon` 自己起的后台 agent 会话
+  （id 形如 `mnemon-review-owner-v1-<uuid>`），跑完即归档，不是用户任务，却按普通会话进了雷达。
+  现在按 id 前缀（`mnemon-(review|review-owner|task|run)-v1-`）与固定标题（`Mnemon · `）双重识别并跳过，
+  两条取会话的路径（`sessionController` 与兜底 `sessions.list`）都过滤；首次命中记一行
+  `session hide housekeeping id=…` 便于核对。
+- 守卫：新增 SKIP-1（96/96）。
+
 ## 0.9.27 — 2026-12-03
 
 - 文档：README 的能力表补上 **Claude 桌面端（Claude.app）** 一行（此前还写着「目前不支持」），
