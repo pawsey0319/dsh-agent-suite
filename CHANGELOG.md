@@ -1,3 +1,17 @@
+## 0.9.30 — 2026-12-04
+
+- 修复（用户要求「你来修」）：非用户发起的会话改用**会话文件里的事实**判定，而不是插件名字或
+  投影里的 `blank`。新增 `lib/session-origin.js`：读
+  `~/.dsh/sessions/<ws>/<id>/session.v4.jsonl.zstd` 的追加帧，找
+  `user/message` 且 `data.source.kind ∈ {user, user-approval, skill-invocation, agent-teams-command}`。
+  找到 ⇒ 用户发起的会话，永不隐藏；整份读完都没有 ⇒ 程序自动发起（`no-user-input`）。
+  以后任何插件起多少种后台会话都自动识别，不需要加规则。
+- 修正 0.9.29 的说法：`sessionListMetadata.lastPromptAt` 不是可靠判据（老会话投影常缺该字段，
+  实测 8 条真实会话为 null），已在代码与文档中降级为「读不到会话文件时的退路」。
+- 守卫：SKIP-2 改写为「按会话文件里的用户消息判定且在名字判据之前」，新增 SKIP-3
+  「来源判据只看 user/message + source.kind，不认插件名」；单元测试
+  `docs/verify/t43-repro/session-origin.test.mjs` 6/6；守卫总数 98/98。
+
 ## 0.9.29 — 2026-12-04
 
 - 改进：把「非用户发起的会话」的判据从**插件黑名单**换成**宿主事实**。DSH 会话投影里的

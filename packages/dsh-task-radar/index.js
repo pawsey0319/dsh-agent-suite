@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { chmodSync, appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { createSessionOriginResolver } from './lib/session-origin.js'
 
 /**
  * 唯一核心（R18「双分发、单核心」，spec §1.1/§1.2）。
@@ -794,9 +795,31 @@ function isHousekeepingSession(id, title) {
  * 注意：不要用 `lastPromptAt` 判。老会话的投影里这个字段常常缺失（实测 8 条用户真实会话
  * `lastPromptAt=null` 但 `blank` 缺省），拿它当判据会把用户的历史会话一起藏掉。
  */
+let sessionOrigin = null
+
+/** 懒建：服务端只有一处日志函数，解析器要用它。 */
+function sessionOriginResolver() {
+  if (sessionOrigin === null) sessionOrigin = createSessionOriginResolver({ log })
+  return sessionOrigin
+}
+
+/**
+ * 「这个会话是不是用户发起的」——**先看会话文件里的事实**，再退回便宜信号。
+ *
+ * 事实层（`lib/session-origin.js`）：读 `~/.dsh/sessions/<ws>/<id>/session.v4.jsonl.zstd`，
+ * 找 `user/message` 里 `data.source.kind` 属于用户来源（`user|user-approval|skill-invocation|
+ * agent-teams-command`）的记录。有 ⇒ 用户发起的，永不隐藏；整份读完都没有 ⇒ 程序自动发起。
+ * 这一层不认任何插件名字：以后任何插件起多少种后台会话，都自动被识别，不需要加规则。
+ *
+ * 退路（只在读不到会话文件时用）：`blank === true`（宿主算的「无任何对话内容」）与前缀快速路径。
+ * 不要用 `lastPromptAt`：老会话投影常缺该字段（实测 8 条真实会话为 null），会误藏历史。
+ */
 function programmaticReason(row) {
-  if (row.blank === true) return 'blank-session'
+  const verdict = sessionOriginResolver().verdict(row.id)
+  if (verdict === 'programmatic') return 'no-user-input'
+  if (verdict === 'user') return null
   if (isHousekeepingSession(row.id, row.title)) return 'housekeeping'
+  if (row.blank === true) return 'blank-session'
   return null
 }
 
