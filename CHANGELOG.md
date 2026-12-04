@@ -1,3 +1,11 @@
+## 0.9.29 — 2026-12-04
+
+- 改进：把「非用户发起的会话」的判据从**插件黑名单**换成**宿主事实**。DSH 会话投影里的
+  `sessionListMetadata.lastPromptAt` 只在人类说过话时有值，插件自建的 agent 会话（mnemon 空闲回顾、
+  delegated 执行，以及以后任何插件的后台分析）恒为空——现在按 `lastPromptAt == null ⇒ 不是用户任务`
+  过滤，插件新增多少种会话都不用再改规则。`mnemon-*` 前缀只保留为快速路径。
+- 守卫：新增 SKIP-2（97/97）。
+
 ## 0.9.28 — 2026-12-04
 
 - 修复：胶囊里反复出现「Mnemon · Idle review」。那是 `dsh-mnemon` 自己起的后台 agent 会话
