@@ -886,6 +886,9 @@ async function diagOnce(ctx) {
  */
 const TEAM_SCAN_TTL_MS = 2000
 const TEAM_ACTIVE_MEMBER = new Set(['working', 'running', 'busy'])
+// 反向约束（2026-11-19 用户口径「依旧显示返工中，实际没有任何东西」）：一条 in_progress
+// 任务如果成员早就空闲、任务本身 30 分钟没动过，就不能再让胶囊永远挂着「进行中」。
+const TEAM_INFLIGHT_STALE_MS = 30 * 60 * 1000
 const teamScanCache = new Map()
 
 function readTeamStates(cwd) {
@@ -919,9 +922,22 @@ function teamActivityOf(sessionId, cwd) {
   if (team === undefined) return null
   const tasks = Array.isArray(team.tasks) ? team.tasks : []
   const members = Array.isArray(team.members) ? team.members : []
-  const working = members.filter((member) => TEAM_ACTIVE_MEMBER.has(String(member?.status ?? '')))
-  const inFlight = tasks.filter((task) => String(task?.status ?? '') === 'in_progress')
-  return { name: String(team?.id ?? team?.name ?? ''), tasks, members, working: working.length, inFlight: inFlight.length, running: working.length > 0 || inFlight.length > 0 }
+  const workingNames = new Set(
+    members
+      .filter((member) => TEAM_ACTIVE_MEMBER.has(String(member?.status ?? '')))
+      .map((member) => String(member?.name ?? member?.id ?? '')),
+  )
+  const now = Date.now()
+  const inFlight = tasks.filter((task) => {
+    if (String(task?.status ?? '') !== 'in_progress') return false
+    // 成员真在干 → 一定是活的。
+    const owner = String(task?.assignee ?? task?.ownerId ?? task?.owner ?? '')
+    if (owner !== '' && workingNames.has(owner)) return true
+    // 否则看任务本身最近有没有动静：30 分钟没更新就不算「还在跑」。
+    const touched = Number(task?.updatedAt ?? task?.startedAt ?? task?.claimedAt ?? 0)
+    return Number.isFinite(touched) && touched > 0 && now - touched <= TEAM_INFLIGHT_STALE_MS
+  })
+  return { name: String(team?.id ?? team?.name ?? ''), tasks, members, working: workingNames.size, inFlight: inFlight.length, running: workingNames.size > 0 || inFlight.length > 0 }
 }
 
 /** 队伍文件里的成员 → 雷达详情的成员条目（标题取它手上那条任务）。 */
