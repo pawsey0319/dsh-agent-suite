@@ -1,3 +1,11 @@
+## 0.9.34 — 2026-12-07
+
+- 修复（用户复报「还是有 mnemon 弹出」）：`mnemon-review-v1-*` 是**子会话**（header 有 `parentSession`、
+  `origin=subagent`），但它把 delegated review 的提示词写成了 `source.kind="user"`，于是被来源判据
+  判成人的会话而显示。现在判据先看 header：**有 `parentSession` ⇒ `subagent-session`，直接不显示**，
+  再谈有没有用户消息。子会话天然不是用户任务，这条也不依赖任何插件名字。
+- 单测 9/9（新增 child 两条）、守卫 99/99；SKIP-3 现在会先剥掉块注释再查插件名。
+
 ## 0.9.33 — 2026-12-04
 
 - 修复（用户现场）：点 Codex 胶囊里的会话没有反应。根因是 `OPEN_AGENT_APPS.codex` 为空数组、

@@ -46,24 +46,20 @@ function isUserRecord(record) {
 }
 
 /**
- * 扫一个会话文件的所有 zstd 帧。三种结论都只依据文件内容：
- *   'user'         找到用户来源的消息（`source.kind ∈ USER_INPUT_SOURCES`）→ 一定是人的会话
- *   'empty'        整份读完连一条 `user/message` 都没有 → 纯机器会话（插件建了壳、把活派给子会话）
- *   'injected-only'有 user/message，但全是注入来源 → 可能是老会话（旧版本不打 kind=user）、
- *                  也可能是插件往自己会话里塞提示词；**不能据此隐藏**，交回退路（blank/前缀）
- *   'unknown'      只读了前 maxBytes，没读完
+ * 扫一个会话文件的所有 zstd 帧，返回解析出的记录（坏帧/截断帧跳过）。
+ * 只读，不改文件。
  */
-export function classifySessionBuffer(buffer, complete) {
-  const ends = []
+export function readSessionRecords(buffer) {
+  const starts = []
   let cursor = 0
   while (cursor < buffer.length) {
     const at = buffer.indexOf(ZSTD_MAGIC, cursor)
     if (at === -1) break
-    ends.push(at)
+    starts.push(at)
     cursor = at + 4
   }
-  let sawUserMessage = false
-  for (const start of ends) {
+  const records = []
+  for (const start of starts) {
     let text
     try {
       text = zstdDecompressSync(buffer.subarray(start)).toString('utf8')
@@ -83,9 +79,30 @@ export function classifySessionBuffer(buffer, complete) {
       }
     }
     if (!allJson) continue
-    if (parsed.some(isUserRecord)) return 'user'
-    if (!sawUserMessage && parsed.some(isUserMessage)) sawUserMessage = true
+    records.push(...parsed)
+    if (records.length > 4000) break // 只为判来源，不必读全份
   }
+  return records
+}
+
+/**
+ * 判定一个会话文件属于哪一类。**只看文件内容**：
+ *   'child'          header 有 `parentSession` ⇒ 它是某条会话派出去的子会话，不是用户任务
+ *   'user'           有用户来源消息（`source.kind ∈ USER_INPUT_SOURCES`）
+ *   'empty'          整份没有一条 `user/message` ⇒ 插件建壳派活
+ *   'injected-only'  有 user/message 但全是注入来源 ⇒ 可能是老会话（旧版本不打 kind=user）
+ *   'unknown'        读到的字节不足以判断
+ * 判据顺序把 child 放在 user 之前：子会话里也可能有 `kind=user` 的注入文本
+ * （mnemon 的 delegated review 就是这么写的），不能因此当成人开的会话。
+ */
+export function classifySessionBuffer(buffer, complete) {
+  const records = readSessionRecords(buffer)
+  if (records.length === 0) return 'unknown'
+  const header = records.find((record) => record?.type === 'session')
+  const parent = header?.parentSession ?? header?.parentSessionId
+  if (parent !== undefined && parent !== null && parent !== '') return 'child'
+  if (records.some(isUserRecord)) return 'user'
+  const sawUserMessage = records.some(isUserMessage)
   if (!complete) return 'unknown'
   return sawUserMessage ? 'injected-only' : 'empty'
 }

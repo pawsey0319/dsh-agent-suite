@@ -806,9 +806,10 @@ function sessionOriginResolver() {
 /**
  * 「这个会话是不是用户发起的」——**先看会话文件里的事实**，再退回便宜信号。
  *
- * 事实层（`lib/session-origin.js`）：读 `~/.dsh/sessions/<ws>/<id>/session.v4.jsonl.zstd`，
- * 找 `user/message` 里 `data.source.kind` 属于用户来源（`user|user-approval|skill-invocation|
- * agent-teams-command`）的记录。有 ⇒ 用户发起的，永不隐藏；整份读完都没有 ⇒ 程序自动发起。
+ * 事实层（`lib/session-origin.js`）：读 `~/.dsh/sessions/<ws>/<id>/session.v4.jsonl.zstd`。
+ * header 里有 `parentSession` ⇒ 子会话（`subagent-session`），不显示；否则找 `user/message` 里
+ * `data.source.kind` 属于用户来源（`user|user-approval|skill-invocation|agent-teams-command`）
+ * 的记录：有 ⇒ 用户发起的，永不隐藏；整份读完都没有 ⇒ 程序自动发起（`no-user-input`）。
  * 这一层不认任何插件名字：以后任何插件起多少种后台会话，都自动被识别，不需要加规则。
  *
  * 退路（只在读不到会话文件时用）：`blank === true`（宿主算的「无任何对话内容」）与前缀快速路径。
@@ -817,6 +818,7 @@ function sessionOriginResolver() {
 function programmaticReason(row) {
   const verdict = sessionOriginResolver().verdict(row.id)
   if (verdict === null) sessionOriginResolver().warm([row.id])
+  if (verdict === 'child') return 'subagent-session'
   if (verdict === 'empty') return 'no-user-input'
   if (verdict === 'user') return null
   if (isHousekeepingSession(row.id, row.title)) return 'housekeeping'
