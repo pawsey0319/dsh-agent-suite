@@ -65,7 +65,7 @@ import {
   writeJsonAtomic,
 } from '../../packages/radar-core/src/index.js'
 
-export { EVENT_MODEL_VERSION }
+export { EVENT_MODEL_VERSION, sessionItems }
 
 export const name = 'dsh-task-radar'
 export const inject = ['webServer']
@@ -890,7 +890,11 @@ async function sessionItems(ctx) {
       : Array.isArray(summaries?.items)
         ? summaries.items
         : undefined
-    if (rows !== undefined) {
+    // `sessionController.list()` 会在 App 重启/热重载后返回一个**空数组**（不是抛错、也不是超时），
+    // 这时按它算出来的 counts 全为 0 —— 用户看到的就是「明明有会话在跑，胶囊却是 0」。
+    // 空数组当「不可信」处理，落到下面的 `sessions` 兜底路径；真的一个会话都没有时，两条路径
+    // 都返回空，结果一样。
+    if (rows !== undefined && rows.length > 0) {
       const describe = (row) => {
         const values = row?.projections?.values ?? {}
         const title =
@@ -931,12 +935,61 @@ async function sessionItems(ctx) {
       const described = rows
         .map(describe)
         .filter((row) => row.id !== '')
-        .filter((row) => {
-          const reason = programmaticReason(row)
-          if (reason === null) return true
-          noteHiddenSession(row, reason)
-          return false
+      // `sessionController.list()` 只覆盖「本宿主这个窗口认识的会话」：别的 workspace、
+      // 别的窗口、或没在这里打开过的会话不在里面（用户口径：两个任务在跑，胶囊只显示一个）。
+      // 用 `sessions.list()`（全局会话库）补齐 controller 缺的那些，控制器有的以控制器为准。
+      const known = new Set(described.map((row) => row.id))
+      const agentStatus = (id) => {
+        try {
+          return ctx.get('agents')?.get?.(id)?.status
+        } catch {
+          return undefined
+        }
+      }
+      let storeRows = []
+      try {
+        storeRows = ctx.get('sessions')?.list?.() ?? []
+      } catch {
+        storeRows = []
+      }
+      for (const session of Array.isArray(storeRows) ? storeRows : []) {
+        const id = String(session?.id ?? '')
+        if (!id || known.has(id)) continue
+        known.add(id)
+        const header = session?.header ?? {}
+        const title = String(
+          (typeof header.title === 'string' && header.title.trim()) ||
+            (typeof session?.displayTitle === 'string' && session.displayTitle.trim()) ||
+            (typeof header.cwd === 'string' ? basename(header.cwd) : '') ||
+            id,
+        )
+        described.push({
+          id,
+          parentId: String(header.parentSession ?? header.parentSessionId ?? ''),
+          // 兜底行的 running 只能从 agent 注册表读（会话行上没有 running 字段）。
+          running: agentStatus(id) === 'running',
+          agent: 'dsh',
+          preset: typeof header.agentPreset === 'string' ? header.agentPreset : undefined,
+          tokens: 0,
+          title,
+          formatStatus: undefined,
+          origin: typeof header.origin === 'string' ? header.origin : undefined,
+          team: false,
+          catalog: [],
+          tasks: [],
+          updatedAt: Number(session?.updatedAt ?? header.createdAt ?? 0) || 0,
+          blank: false,
+          lastPromptAt: null,
         })
+      }
+      const visible = described.filter((row) => {
+        const reason = programmaticReason(row)
+        if (reason === null) return true
+        noteHiddenSession(row, reason)
+        return false
+      })
+      described.length = 0
+      described.push(...visible)
       const byId = new Map(described.map((row) => [row.id, row]))
       // 子会话按父会话归档：胶囊里**只出现父会话**，子会话挂到父会话下面（点开才看得到）。
       const childrenOf = new Map()
@@ -1097,13 +1150,19 @@ async function sessionItems(ctx) {
     try {
       running = agents?.get?.(session.id)?.status === 'running'
     } catch {}
-    // 兜底路径拿不到 lastPromptAt（只有 header），只能按名字前缀挡掉已知的插件会话；
-    // 主路径（sessionController）才是「非用户发起」的完整判据。
-    if (isHousekeepingSession(session?.id, title)) {
-      noteHiddenSession({ id: session?.id, title, preset: session?.header?.agentPreset }, 'housekeeping')
+    // 兜底路径也要挡住「不是用户开的会话」：`session-origin` 只读会话文件，与主路径同一条判据；
+    // 只有 `blank` 这一条退路拿不到（兜底行没有投影），其余（child / no-user-input / 前缀）都在。
+    const header = session?.header ?? {}
+    const fallbackRow = {
+      id: String(session?.id ?? ''),
+      title,
+      preset: header.agentPreset,
+    }
+    const reason = programmaticReason(fallbackRow)
+    if (reason !== null) {
+      noteHiddenSession(fallbackRow, reason)
       continue
     }
-    const header = session?.header ?? {}
     entries.push({
       id: String(session?.id ?? ''),
       parentId: String(header.parentSession ?? header.parentSessionId ?? session?.parentSession ?? ''),

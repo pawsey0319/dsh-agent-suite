@@ -9,7 +9,9 @@ import { parseDesktopAuditRow } from './parsers/claude.js'
 import { createTailer } from './tail.js'
 import { stripControl, uslice } from './text.js'
 
-export const DESKTOP_ROOT = join(homedir(), 'Library', 'Application Support', 'Claude-3p', 'local-agent-mode-sessions')
+// 目录可被环境变量顶替：守卫/单测必须能在**没有真实桌面会话**的机器上跑，
+// 否则用户本人今天的一条真实 failed 行会混进夹具，把用例判红（2026-12-07 R3-M2 现场）。
+export const DESKTOP_ROOT = process.env.DSH_TASK_RADAR_CLAUDE_DESKTOP_DIR || join(homedir(), 'Library', 'Application Support', 'Claude-3p', 'local-agent-mode-sessions')
 const DESKTOP_SEEN_LIMIT = 400
 const DESKTOP_SCAN_MS = 5 * 1000
 // 必须能被宿主读到（descriptor.staleWindowMs），否则通用 10 分钟兜底会抢跑（F1/R16）。
