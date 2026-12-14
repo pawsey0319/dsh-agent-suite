@@ -1,9 +1,19 @@
 # Agent Radar — 多 Agent 进度雷达
 
 一个本地小胶囊，把几个 Agent 的进度收进同一个视图：**谁在跑、谁在等你批准、谁在等你回答、谁刚做完没看**。
-全部在本机 `127.0.0.1`，不联网、不上传。
+雷达在本机汇总状态。此仓库的 Release 提供 **DeepSeek Harness 桌面插件**，不是独立 App。
 
-> 一份核心，两种交付：用 DSH 就装插件；不装 DSH 也能用独立进程看 Claude Code / Codex / DuMate / WorkBuddy。
+> **[v0.9.41 插件下载与校验](https://github.com/pawsey0319/dsh-agent-suite/releases/tag/v0.9.41)** · Apple Silicon（arm64）· macOS 26 或更高。已在 DSH Desktop 0.3.0-rc.1 验证，修复升级后原生胶囊一直离线。其他版本未验证。独立 App 另见 [agent-radar](https://github.com/pawsey0319/agent-radar)。
+
+## 在 DSH 中安装或升级
+
+复制这段话发给 DSH：
+
+```text
+请用 plugin_manager 的 install_bundle 安装或更新 @pawsey0319/dsh-agent-suite 到 0.9.41。下载 https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.41/pawsey0319-dsh-agent-suite-0.9.41.tgz 到本地，先校验 SHA-256 为 859174ba9fa0c256e9e8ed270f8b4ba17bf3d883cf51a275faa9d75e7112329d，不一致就停止；使用本地包安装。报告版本和是否需要重启，不自动重启。
+```
+
+如提示需重启，先保存工作再手动重启 DSH。请选 Release 中的 `.tgz` 而不是 Source code；包内历史说明的旧链接不适用于本次升级。
 
 ## 支持哪些 Agent
 
@@ -20,52 +30,9 @@
 - **Claude 桌面端是只读接入**：它的代码跑在本机虚拟机里，但会话状态会写进 `audit.jsonl`，所以不装 hooks 也能看到五态。代价是两件事做不到——不能替你在胶囊里批准，也拿不到「用哪个模型」之类的会话细节；点行只跳到那一条会话，不在桌面端里操作。**已知限制**：同一任务同时走 CLI 与桌面端时，靠 `session_id` 与 hook 的 `session_id` 对齐，实测样本一致，但没有跨端可验证的同身份字段，属未证假设。
 - 所有外部 Agent 都是**只读观察**：胶囊不会替你批准。能就地答的只有 DSH 自己被接管的那类提问；其余一律弹「回 X 里回答」，点一下直接跳过去。
 
-## 安装（一行）
-
-**独立版（不依赖 DSH）**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash
-```
-
-它只做三件事：下载最新包到 `~/.agent-radar/pkg`、打印版本、跑只读体检（`doctor` 11 项）。**不写任何配置**。
-看完体检想真的接进去（hooks / notify 会先备份、失败回滚）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash -s -- --apply
-```
-
-**DSH 插件**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash -s -- --plugin
-```
-
-或者直接在 DSH 会话里说一句：
-
-```text
-plugin_manager install_bundle https://github.com/pawsey0319/dsh-agent-suite/releases/download/v0.9.22/pawsey0319-dsh-agent-suite-0.9.22.tgz
-```
-
-**让其他 Agent 帮你装**（Claude Code / Codex / DSH 都能照做）——把下面这段原样发给它：
-
-```text
-帮我装 agent-radar（多 agent 进度雷达）：跑
-curl -fsSL https://raw.githubusercontent.com/pawsey0319/dsh-agent-suite/main/install.sh | bash
-把 doctor 输出贴给我；我同意后你再跑同样的命令并加 -s -- --apply。
-写 hooks/notify 前必须先备份，失败就停并回滚，不要打印任何 token。
-```
-
 ## 装完怎么用
 
-```bash
-AR="node $HOME/.agent-radar/pkg/packages/agent-radar/bin/agent-radar.mjs"
-$AR install --all          # 先看计划（dry-run，不动文件）
-$AR install --all --apply  # 真写入（写前备份）
-$AR start                  # 起守护进程 + 胶囊
-$AR doctor                 # 随时体检
-$AR stop                   # 停止（顺带收掉胶囊；0.9.23+ 胶囊也会在宿主消失后自退）
-```
+启用插件后，将鼠标移到圆形胶囊上展开任务列表。点击 DSH 会话请求跳转，按住 Option 点击查看详情。外部 Agent 需要各自的事件来源；安装插件并不等于已配置外部 hooks。
 
 ## 组成
 
@@ -73,7 +40,6 @@ $AR stop                   # 停止（顺带收掉胶囊；0.9.23+ 胶囊也会�
 | --- | --- |
 | `packages/radar-core` | 统一事件模型 `eventModel 1.0.0`：归一化、去重、优先级、各家解析器 |
 | `packages/radar-hud` | 桌面胶囊（原生 AppKit 二进制，随包分发，无需本机编译） |
-| `packages/agent-radar` | 独立版：`agent-radar` CLI（安装/守护/体检/升级回滚）+ 本地 HTTP `127.0.0.1:47821` |
 | 交付 A | DSH 插件 `@pawsey0319/dsh-task-radar` / `dsh-agent-bridge` / `dsh-judge` / `dsh-office-artifacts` |
 
 ## 边界与已知限制
@@ -81,13 +47,13 @@ $AR stop                   # 停止（顺带收掉胶囊；0.9.23+ 胶囊也会�
 - **只读**：外部 Agent 的批准/回答不会被代做，胶囊只负责告诉你、并把你送回去。唯一例外是 DSH 自己接管后的提问。
 - **WorkBuddy 没有完成态**：它的审计日志只记安全决策，不记任务开始/结束，所以只会在「命令待确认」时出声。
 - **DuMate 需要 App 开着**：读的是它正在写的日志，App 关掉就没有新事件。
-- **安全**：HTTP 只监听回环地址，跨站请求（`Sec-Fetch-Site: cross-site`）与非本机 `Host`（防 DNS rebinding）一律 403。
-- **卸载**：`node "$AR" uninstall --all --apply` 会逐字节还原改过的配置（`~/.claude/settings.json`、`~/.codex/config.toml`）。
+- **数据范围**：原生胶囊使用插件专用连接。插件会在宿主状态目录生成 `active-roots-v1.json`（0600），包含散列标识、运行依据、经过滤的会话标题；标题仍可能含隐私。没有对话原文、审批凭据和跳转指令。独立版需另行授权读取。
+- **卸载**：用 DSH 的插件管理移除整合包；独立 App、外部工具和它们的配置需分别管理。
 
 ## 常见问题
 
-- **胶囊没了**：先看守护进程是否在跑 `node "$AR" doctor`（K-10）；`$AR start` 起回来。
-- **出现两个胶囊**：旧版高概率残留（宿主退出后胶囊没退）。0.9.23 起胶囊会盯住自己的宿主，宿主消失约 15 秒后自己退出；升级后跑一次 `$AR stop` 清掉老进程即可。
+- **胶囊离线**：检查 DSH 当前加载的整合包版本和启用状态。普通浏览器直接请求接口返回 401 并不代表胶囊离线。
+- **出现两个胶囊**：确认是否同时启动了插件和独立 App，再决定保留哪一个。
 - **Codex 显示运行但已经结束**：需要新版 adapter（0.9.11 起识别 `task_complete` 等终止事件，并用「10 分钟无进展 / 进程已退出」兜底）。
 
-PRD 与设计记录：`docs/PRD.md`（R18）、`docs/specs/`；发布流程见 `docs/RELEASE.md`。
+版本记录见 [CHANGELOG](CHANGELOG.md)。
