@@ -276,10 +276,10 @@ async function callJudge(cfg, contract, evidence) {
 
 /* ---------------------------------------------------------------- 证据与主流程 */
 
-async function fetchRun(port, runId) {
+async function fetchRun(port, runId, bridgeFetch) {
   if (!port) return null
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/agent-bridge/runs/${runId}?limit=400`, {
+    const res = await bridgeFetch(`http://127.0.0.1:${port}/agent-bridge/runs/${runId}?limit=400`, {
       signal: AbortSignal.timeout(2500),
     })
     if (!res.ok) return null
@@ -305,7 +305,7 @@ function summarizeEvidence(runPayload) {
   }
 }
 
-async function verifyRun({ runId, port, contractOverride }) {
+async function verifyRun({ runId, port, contractOverride, bridgeFetch = fetch }) {
   const cfg = readConfig()
   const paths = runPaths(runId)
   const contract = contractOverride ?? readJson(paths.contract, null)
@@ -337,7 +337,7 @@ async function verifyRun({ runId, port, contractOverride }) {
     return verdict
   }
 
-  const payload = await fetchRun(port, runId)
+  const payload = await fetchRun(port, runId, bridgeFetch)
   const evidence = summarizeEvidence(payload)
   const judged = await callJudge(cfg, contract, { deterministic: det.results, run: evidence })
   if (judged.skipped) {
@@ -366,7 +366,7 @@ function persist(runId, verdict) {
 
 /* ---------------------------------------------------------------- 返工回灌 */
 
-async function rework({ runId, port, verdict, prompt }) {
+async function rework({ runId, port, verdict, prompt, bridgeFetch = fetch }) {
   const cfg = readConfig()
   if (cfg.autonomy === 'L0' || cfg.autonomy === 'L1') {
     return { reworked: false, reason: `autonomy_${cfg.autonomy}` }
@@ -387,7 +387,7 @@ async function rework({ runId, port, verdict, prompt }) {
     round: nextRound,
   }
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/agent-bridge/runs`, {
+    const res = await bridgeFetch(`http://127.0.0.1:${port}/agent-bridge/runs`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
     })
@@ -430,7 +430,8 @@ function log(message) {
   } catch {}
 }
 
-export function apply(ctx) {
+export function apply(ctx, nativeLink) {
+  const bridgeFetch = nativeLink?.bridgeFetch ?? fetch
   const port = ctx.webServer?.port ?? null
   const handler = async (req, res) => {
     const url = new URL(req.url, 'http://local')
@@ -478,10 +479,10 @@ export function apply(ctx) {
     if (req.method === 'POST' && tail === 'verify') {
       const body = await readBody(req)
       if (!body.runId) return json(res, 400, { ok: false, error: 'runId required', code: 'run_required' })
-      const verdict = await verifyRun({ runId: body.runId, port: ctx.webServer?.port ?? port })
+      const verdict = await verifyRun({ runId: body.runId, port: ctx.webServer?.port ?? port, bridgeFetch })
       let reworkResult = null
       if (verdict.verdict === 'needs_revision' && body.rework !== false) {
-        reworkResult = await rework({ runId: body.runId, port: ctx.webServer?.port ?? port, verdict, prompt: body.prompt })
+        reworkResult = await rework({ runId: body.runId, port: ctx.webServer?.port ?? port, verdict, prompt: body.prompt, bridgeFetch })
       }
       return json(res, 200, { ok: true, verdict, rework: reworkResult })
     }
@@ -515,7 +516,7 @@ export function apply(ctx) {
       }
       let dispose
       try {
-        dispose = ctx.webServer.register({ kind: 'prefix', path: prefix, handler: safeHandler })
+        dispose = ctx.webServer.register({ kind: 'prefix', path: prefix, auth: nativeLink?.auth, handler: safeHandler })
       } catch (error) {
         // 前缀被别的插件占了就换下一个，而不是让 apply 整个炸掉（F-22）。
         log(`judge prefix unavailable ${prefix}: ${error && error.message}`)

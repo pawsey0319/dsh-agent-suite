@@ -22,6 +22,42 @@ import AppKit
 import Foundation
 import Darwin
 
+// The plugin supplies a per-launch capability over an inherited pipe. Never
+// put it in argv, a URL, a preference or a shared browser cookie store.
+private final class HUDNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+private enum HUDTransport {
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config, delegate: HUDNoRedirect(), delegateQueue: nil)
+    }()
+    static let link: (Int, String)? = {
+        guard ProcessInfo.processInfo.environment["RADAR_PARENT_PIPE"] == "1" else { return nil }
+        guard let record = readLine(), record.utf8.count <= 72 else { exit(2) }
+        let pair = record.split(separator: ":")
+        guard pair.count == 2, let port = Int(pair[0]), (1...65535).contains(port),
+              pair[1].utf8.count == 64, pair[1].allSatisfy({ $0.isHexDigit }) else { exit(2) }
+        return (port, String(pair[1]))
+    }()
+    static func prepare(_ input: URLRequest) -> URLRequest {
+        guard let (port, proof) = link else { return input }
+        guard let url = input.url, url.scheme == "http", url.host == "127.0.0.1", url.port == port,
+              url.user == nil, url.password == nil,
+              ["/x-radar/", "/agent-bridge/runs/", "/dsh-judge/verdict", "/office-artifacts/open"].contains(where: { url.path.hasPrefix($0) })
+        else { return URLRequest(url: URL(string: "about:blank")!) }
+        var request = input
+        request.setValue(proof, forHTTPHeaderField: "X-Radar-Native")
+        return request
+    }
+}
+
 // MARK: - 常量
 
 /// query 值级 percent-encoding（F-02）。
@@ -5000,7 +5036,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
                                  timeoutInterval: 5)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        let task = HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self, generation == self.fetchGeneration else { return }
                 if let error {
@@ -5187,7 +5223,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         log("route probe name=\(name) url=\(url.absoluteString)")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             DispatchQueue.main.async {
@@ -6330,7 +6366,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] _, _, _ in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] _, _, _ in
             DispatchQueue.main.async { self?.fetchNow(reason: "after-banner-confirm") }
         }.resume()
         log("banner confirm \(ids.count) item(s)")
@@ -6699,7 +6735,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.httpMethod = "GET"
         log("clear-done request url=\(url.absoluteString)")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             DispatchQueue.main.async {
@@ -7376,7 +7412,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         panelContent?.clearAnswerFailure()
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         req.httpMethod = "GET"
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(req)) { [weak self] data, response, error in
             guard let self else { return }
             var ok = false
             if let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -7487,7 +7523,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.httpMethod = "GET"
         let decision = answers?.isEmpty == false ? "answer" : (approve ? "accept" : "decline")
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { data, _, error in
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             var applied = false
             if let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -7583,7 +7619,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, _, error in
             guard let self else { return }
             if let error {
                 log("jump failed \(error.localizedDescription) seen=no")
@@ -7624,7 +7660,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, _, _ in
             guard let self else { return }
             var stateText = "unknown"
             if let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -7667,7 +7703,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { data, _, error in
             if let error {
                 log("jump failed \(error.localizedDescription)")
                 return
@@ -7706,7 +7742,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         components.percentEncodedQueryItems = encodedQueryItems([URLQueryItem(name: "path", value: path)])
         guard let url = components.url else { return }
         log("artifact open \(path)")
-        URLSession.shared.dataTask(with: url) { _, _, _ in }.resume()
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(URLRequest(url: url))) { _, _, _ in }.resume()
     }
 
     /// 打开某次外部运行的详情：先置为已读（计数立刻归零），再拉 events 补正文。
@@ -8002,7 +8038,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 4
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let opened = status == 200 && text.contains("\"opened\":true")
@@ -8112,7 +8148,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         request.httpMethod = "GET"
         log("retry request run=\(shortId(detail.runId)) url=\(url.absoluteString)")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             DispatchQueue.main.async {
@@ -8194,7 +8230,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
             request.httpMethod = "GET"
             log("hide run request id=\(detail.runId)")
-            URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 DispatchQueue.main.async {
@@ -8232,7 +8268,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "GET"
         log("hide session request id=\(shortId(detail.runId)) url=\(url.absoluteString)")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             DispatchQueue.main.async {
@@ -8337,7 +8373,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         comps.path = "/dsh-judge/verdict"
         comps.percentEncodedQueryItems = encodedQueryItems([URLQueryItem(name: "run", value: runId)])
         guard let url = comps.url else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(URLRequest(url: url))) { [weak self] data, _, _ in
             guard let self, let data,
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
             if obj["missing"] as? Bool == true { return }
@@ -8375,7 +8411,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             guard let self, let data else { return }
             let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
             let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -8486,7 +8522,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let url = components.url else { return }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, _, _ in
             guard let self, let data else { return }
             let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             let run = payload["run"] as? [String: Any] ?? [:]
@@ -8703,7 +8739,7 @@ private final class HUDController: NSObject, NSApplicationDelegate, NSMenuDelega
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "GET"
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        HUDTransport.session.dataTask(with: HUDTransport.prepare(request)) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -8840,6 +8876,7 @@ setvbuf(stdout, nil, _IONBF, 0)
 
 private let (options, exitCode) = Options.parse(CommandLine.arguments)
 if let exitCode { exit(exitCode) }
+_ = HUDTransport.link
 
 // U-34：语言在启动时确定一次（`--lang` 覆盖，否则跟随系统首选语言）；运行期不再变化。
 private let resolvedLanguage = L.resolve(flag: options.lang)

@@ -44,6 +44,7 @@ export function parseRolloutLines(lines) {
     : []
   const tail = list.slice(-40)
   let threadId = ''
+  let delegated = false
   let cwd = ''
   let started = null
   let terminal = null
@@ -61,6 +62,8 @@ export function parseRolloutLines(lines) {
       const meta = record.payload ?? {}
       const candidate = String(meta.id ?? meta.session_id ?? '')
       if (threadId === '' && candidate !== '') threadId = candidate
+      const source = meta.source
+      delegated ||= source === 'subagent' || (source !== null && typeof source === 'object' && Object.hasOwn(source, 'subagent'))
     }
     if (prompt !== '') continue
     if (String(record.type ?? '') !== 'response_item') continue
@@ -119,5 +122,5 @@ export function parseRolloutLines(lines) {
       }
     }
   }
-  return { threadId, cwd, prompt, started, terminal }
+  return { threadId, delegated, cwd, prompt, started, terminal }
 }

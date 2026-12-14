@@ -1271,7 +1271,7 @@ function portListening(port) {
   }
 }
 
-export function apply(ctx) {
+export function apply(ctx, nativeLink) {
   // 写一份自描述文件，供 CLI / MCP 桥接进程发现当前宿主端口（端口每次重启都变）。
   //
   // N-14：同一台机器可能同时跑两个 DSH 宿主（desktop 与 web profile），旧版只写
@@ -2395,6 +2395,7 @@ export function apply(ctx) {
         dispose = ctx.webServer.register({
           kind: 'prefix',
           path,
+          auth: nativeLink?.auth,
           handler: async (request, response) => {
             try {
               await handler(request, response)

@@ -14,6 +14,7 @@ import * as bridge from './lib/bridge/index.js'
 import * as judge from './lib/judge/index.js'
 import * as office from './lib/office/index.js'
 import * as radar from './lib/radar/index.js'
+import { createNativeLink } from './lib/native-link.js'
 
 export const name = 'dsh-agent-suite'
 export const inject = ['webServer']
@@ -52,14 +53,14 @@ function createStatus() {
  * 把成员包成一个可观测的插件：先标 mounting，apply 抛错就标 failed 并
  * 记下名字/消息，然后再抛给 cordis（让这条 fiber 在宿主里也是红的）。
  */
-function observe(label, mod, status) {
+function observe(label, mod, status, link) {
   return {
     name: `${mod.name ?? `dsh-agent-suite-${label}`}`,
     inject: mod.inject ?? [],
     apply: async (ctx) => {
       status.mark(label, 'mounting')
       try {
-        const result = await mod.apply(ctx)
+        const result = await mod.apply(ctx, link)
         status.mark(label, 'mounted')
         console.log(`[agent-suite] mounted ${label}`)
         return result
@@ -75,12 +76,14 @@ function observe(label, mod, status) {
 
 export function apply(ctx) {
   const status = createStatus()
+  const link = createNativeLink(() => ctx.webServer.port)
+  ctx.effect(() => () => link.dispose())
   // 供同进程的其他代码（以及测试）查询挂载状态。
   globalThis.__dshAgentSuiteStatus = status
 
   for (const [label, mod] of MEMBERS) {
     try {
-      ctx.plugin(observe(label, mod, status))
+      ctx.plugin(observe(label, mod, status, link))
     } catch (error) {
       // ctx.plugin 本身失败（配置/注册阶段）也不能静默。
       const message = String(error && error.message ? error.message : error)

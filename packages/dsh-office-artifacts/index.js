@@ -162,7 +162,7 @@ function pathAllowed(target, url) {
 let ctxRef = null
 const beacons = []
 
-export function apply(ctx) {
+export function apply(ctx, nativeLink) {
   ctxRef = ctx
   ctx.effect(() => {
     const disposers = []
@@ -172,6 +172,7 @@ export function apply(ctx) {
       const dispose = ctx.webServer.register({
         kind: 'prefix',
         path: prefix,
+        auth: nativeLink?.auth,
         handler: async (request, response) => {
           try {
             // URL 解析必须在 try 里：畸形 URL 在旧实现中会在 try 之外抛错，
